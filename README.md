@@ -168,7 +168,8 @@ It reads these `config/*.yaml` files from `install/`, so rebuild with
 flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
-(success, validation, output collisions, reset stamps, timeout/busy), and the
+(success, validation, output collisions, reset stamps, timeout/busy), the
+`test_late_scan_position` run of the real EKF on late rf2o positions, and the
 standalone [field-map tests](#saved-map).
 
 ## Notes
@@ -431,6 +432,25 @@ The adapter removes that circular dependency: only fixed navigation heading
 and root-frame twist enter `odom0`. `nav_odom` keeps raw odometry's axes;
 the correction TF changes translation only, matching the MCB navigation offset.
 Historical measurements below use the frame names present during those runs.
+
+**Late rf2o positions.** rf2o's position reaches the EKF about 90 ms after its scan
+stamp (median 89-97 ms in the robot bags, worst 1.19 s), when newer wheel samples are already
+fused. Two settings go together:
+
+- `smooth_lagged_data` with a 2 s `history_length` rewinds to the measurement's
+  stamp and replays the wheel samples since. Without it the old position corrects the
+  current state and drags it back.
+- `scan_pose_time_offset_s` moves the position's stamp from the start of the sweep,
+  where the driver stamps it, to when the pose was true: mid-sweep, 0.044 s for the
+  robot's 88 ms sweep. rf2o matched on synthetic swept scans fits truth best 43-51 ms after the
+  stamp, for either spin direction. It is 0 under `use_sim_time`, since sim captures all rays
+  at once.
+
+Neither is safe alone. Real `ekf_node`, exact inputs, 4 m/s cruise, pose true mid-sweep
+(2026-12-25): -0.093 m with neither, +0.176 m with replay alone, -0.085 m with
+the offset alone, +0.001 m with both. An offset wrong by `d` seconds leaves
+`speed * d` metres of error. The driver's stamp is not yet checked against the sweep on the
+robot ([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)).
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`
 multiplies the pose process covariance by the squared norm of the estimated

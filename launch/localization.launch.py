@@ -191,7 +191,12 @@ def generate_launch_description():
                      'require_team': ParameterValue(
                          LaunchConfiguration('seed_require_team'), value_type=bool),
                      'explicit_team': ParameterValue(
-                         LaunchConfiguration('seed_explicit_team'), value_type=str)}],
+                         LaunchConfiguration('seed_explicit_team'), value_type=str),
+                     # Empty: half the robot's 88 ms sweep; sim rays all share the stamp.
+                     'stamp_offset_s': ParameterValue(PythonExpression(
+                         ["float('", LaunchConfiguration('scan_pose_time_offset_s'),
+                          "' or ('0.0' if '", use_sim_time, "'.lower() == 'true' else '0.044'))"]),
+                         value_type=float)}],
         remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
                     ('/localization/odom', '/localization/scan_odom')],
     )
@@ -388,6 +393,10 @@ def generate_launch_description():
         DeclareLaunchArgument('scan_navigation_odom_topic', default_value='/scan_odom',
                               description='rf2o odometry the navigation adapter reads; a '
                                           'lockstep simulation inserts a gate'),
+        DeclareLaunchArgument('scan_pose_time_offset_s', default_value='',
+                              description='Seconds from a scan stamp (start of the sweep) to '
+                                          "when rf2o's pose was true (empty: 0.044 on the "
+                                          'robot, 0 with use_sim_time)'),
         DeclareLaunchArgument('rf2o_extrinsic_lookahead_s', default_value='',
                               description='Simulation only: rf2o waits for TF this far past '
                                           'each scan stamp (empty keeps 0), so a lockstep '
