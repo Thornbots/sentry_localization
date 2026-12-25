@@ -168,9 +168,9 @@ It reads these `config/*.yaml` files from `install/`, so rebuild with
 flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
-(success, validation, output collisions, reset stamps, timeout/busy), the
-`test_late_scan_position` run of the real EKF on late rf2o positions, and the
-standalone [field-map tests](#saved-map).
+(success, validation, output collisions, reset stamps, timeout/busy), and the
+standalone [field-map tests](#saved-map). `test_late_scan_position` runs the real
+EKF on late rf2o positions.
 
 ## Notes
 
