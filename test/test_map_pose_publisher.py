@@ -355,3 +355,13 @@ def test_nonfinite_backend_pose_is_never_published():
         a.sample(3., x=-1e308)
         a.answer(3., x=1e308)
         assert_unavailable(a.sample(3.1))
+
+
+def test_first_local_tick_keeps_the_buffered_backend_pose():
+    with adapter() as a:
+        a.answer(1., x=1.)
+        assert_posed(a.sample(1.), 1.)
+        assert_posed(a.sample(1.1), 1.)
+        assert_unavailable(a.sample(1.2, frame='other_nav'))  # a real frame change
+        a.answer(1.2, x=2.)
+        assert_posed(a.sample(1.3, frame='other_nav'), 2.)

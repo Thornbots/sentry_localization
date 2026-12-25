@@ -171,7 +171,9 @@ private:
     const double t = rclcpp::Time(msg.header.stamp).seconds();
     if (last_tick_ && t < *last_tick_) {backend_.clear(); local_.clear(); last_refresh_.reset();}
     if (local_frame_ != msg.header.frame_id) {
-      local_.clear(); backend_.clear(); local_frame_ = msg.header.frame_id;
+      // The first tick changes no frame: keep a backend pose that arrived before it.
+      if (local_frame_) {backend_.clear();}
+      local_.clear(); local_frame_ = msg.header.frame_id;
     }
     const auto & input = msg.pose.pose;
     if (!local_.empty() && local_.back().t == t) {local_.pop_back();}
@@ -250,7 +252,7 @@ private:
   struct Backend {double t; Cov2 cov; double yaw_var; Pose2D pose;};
   struct Local {double t; Pose2D pose;};
   std::deque<Local> local_;
-  std::string local_frame_;
+  std::optional<std::string> local_frame_;
   std::deque<Backend> backend_;
   std::optional<double> last_tick_;
   double max_backend_age_s_;
