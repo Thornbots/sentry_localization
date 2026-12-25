@@ -19,6 +19,7 @@ import time
 
 WAIT_SECONDS = 15.0
 MAX_AGE_SECONDS = 0.5
+MAX_START_METRES = 0.3
 
 
 def initial_state(message, now_ns):
@@ -34,7 +35,13 @@ def initial_state(message, now_ns):
 
 
 def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_only=False, *, starts):
-    """Wait on ROS time freshness with a monotonic wall-time deadline."""
+    """
+    Wait on ROS time freshness with a monotonic wall-time deadline.
+
+    Fresh raw odometry too far from zero cannot be placed on the field, so it never seeds.
+    It lifts the deadline instead: exiting would stop the whole robot, CV included, and a
+    restart cannot move raw zero. Navigation stays unavailable, with an error every 15 s.
+    """
     import rclpy
     from nav_msgs.msg import Odometry
     from rclpy.parameter import Parameter
@@ -46,6 +53,18 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
     seed = None
     team = None if require_team or explicit_team is None else explicit_team == 'blue'
     team_since_ns = None
+    displaced_error_at = None  # wall time of the next displaced error; None until displaced
+
+    def report_displaced(distance):
+        nonlocal displaced_error_at
+        now = time.monotonic()
+        if displaced_error_at is None or now >= displaced_error_at:
+            displaced_error_at = now + WAIT_SECONDS
+            node.get_logger().error(
+                f'NAVIGATION UNAVAILABLE: raw /odom is {distance:.2f} m from zero (limit '
+                f'{MAX_START_METRES} m), so the field position is unknown. The rest of the '
+                'stack keeps running. Return the robot to where the MCB booted, or reboot the '
+                'MCB at the team start')
 
     def receive_team(message):
         nonlocal team, team_since_ns, seed
@@ -67,7 +86,9 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
                 if team is None or (require_team and stamp_ns <= team_since_ns):
                     return
                 start_x, start_y = starts[bool(team)]
-                if math.hypot(candidate[0], candidate[1]) > 0.3:
+                distance = math.hypot(candidate[0], candidate[1])
+                if distance > MAX_START_METRES:
+                    report_displaced(distance)
                     return
                 candidate[0] += start_x
                 candidate[1] += start_y
@@ -87,7 +108,7 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
     node.get_logger().info(f'Waiting for {requirement} before starting process')
     try:
         while rclpy.ok() and seed is None:
-            if require_team and team is None:
+            if (require_team and team is None) or displaced_error_at is not None:
                 deadline = time.monotonic() + WAIT_SECONDS
             remaining = deadline - time.monotonic()
             if remaining <= 0:

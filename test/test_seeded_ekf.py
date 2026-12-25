@@ -195,6 +195,68 @@ def test_wall_timeout_with_stopped_ros_clock_never_starts_ekf(monkeypatch, capsy
     assert 'EKF was not started' in node.errors[0]
 
 
+def displaced_run(monkeypatch, messages, seconds_per_poll=10.0):
+    """Run the EKF gate on a wall clock that passes the 15 s deadline many times over."""
+    node = fake_ros(monkeypatch, messages)
+    clock = NS(now=0.0)
+
+    def monotonic():
+        return clock.now
+
+    spin = sys.modules['rclpy'].spin_once
+
+    def spin_once(node, timeout_sec):
+        spin(node, timeout_sec)
+        clock.now += seconds_per_poll
+
+    monkeypatch.setattr(gate.time, 'monotonic', monotonic)
+    monkeypatch.setattr(sys.modules['rclpy'], 'spin_once', spin_once)
+    monkeypatch.setattr(sys.modules['rclpy'], 'ok', lambda: bool(messages))
+    executed = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append(command) or 0)
+    code = gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team'])
+    return node, code, executed
+
+
+ASSIGNED = ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=False), 10_000_000_000)
+
+
+def later_odom(step, x):
+    nanos = 100_000_000 * step
+    return ('/odom', odom(nanos=nanos, x=x), 10_000_000_000 + nanos)
+
+
+def test_restart_two_metres_from_zero_keeps_the_launch_up_without_navigation(monkeypatch):
+    # Then the MCB link goes quiet: still no exit, since a restart could not seed either.
+    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 8)],
+                *[odom(seconds=1)] * 5]
+    node, code, executed = displaced_run(monkeypatch, messages)
+    assert messages == []
+    assert code == 0  # stopped by the end of the run, not by a timeout
+    assert executed == []
+    assert 1 < len(node.errors) < 7  # repeated, but throttled
+    assert all('NAVIGATION UNAVAILABLE' in text and '2.00 m' in text for text in node.errors)
+
+
+def test_displaced_restart_seeds_after_returning_to_zero(monkeypatch):
+    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)], later_odom(6, 0.2)]
+    _, code, executed = displaced_run(monkeypatch, messages)
+    assert code == 0
+    command, = executed
+    seed = json.loads(command[-1].removeprefix('initial_state:='))
+    assert seed == pytest.approx([STARTS[0][0] + 0.2, STARTS[0][1] + 0.002] + [0.0] * 13)
+
+
+def test_late_team_after_driving_never_guesses_the_field_position(monkeypatch):
+    # Near zero before assignment does not vouch: the robot may have booted in the pit.
+    before = [('/odom', odom(x=x), 10_000_000_000) for x in (0.0, 1.0, 2.0)]
+    messages = [*before, ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)]]
+    node, code, executed = displaced_run(monkeypatch, messages)
+    assert messages == []
+    assert (code, executed) == (0, [])
+    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
+
+
 def test_explicit_practice_team_adds_start_to_raw_seed(monkeypatch):
     messages = [odom(x=0.25)]
     fake_ros(monkeypatch, messages)
