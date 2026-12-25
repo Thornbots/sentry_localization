@@ -433,7 +433,7 @@ the correction TF changes translation only, matching the MCB navigation offset.
 Historical measurements below use the frame names present during those runs.
 
 **Late rf2o positions.** rf2o's position reaches the EKF about 90 ms after its scan
-stamp (median 89-97 ms in the robot bags, worst 1.19 s), when newer wheel samples are already
+stamp (median 89-111 ms in the robot bags, worst 1.19 s), when newer wheel samples are already
 fused. Two settings go together:
 
 - `smooth_lagged_data` with a 2 s `history_length` rewinds to the measurement's
