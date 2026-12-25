@@ -133,11 +133,11 @@ private:
   // Lockstep: every scan the backend should have answered by tick t has been answered.
   bool backend_ready(double t) const
   {
-    if (!scan_sub_ || !answered_ || backend_sub_->get_publisher_count() == 0) {
+    if (!scan_sub_ || backend_sub_->get_publisher_count() == 0) {
       return true;
     }
     for (auto i = seen_.rbegin(); i != seen_.rend(); ++i) {
-      if (*i <= due(t)) {return *i <= *answered_;}
+      if (*i <= due(t)) {return answered_ && *i <= *answered_;}
     }
     return true;
   }

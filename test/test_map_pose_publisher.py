@@ -20,6 +20,7 @@ from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry
+import pytest
 import rclpy
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
@@ -365,3 +366,37 @@ def test_first_local_tick_keeps_the_buffered_backend_pose():
         assert_unavailable(a.sample(1.2, frame='other_nav'))  # a real frame change
         a.answer(1.2, x=2.)
         assert_posed(a.sample(1.3, frame='other_nav'), 2.)
+
+
+@pytest.mark.parametrize('answer_first', [True, False])
+def test_lockstep_first_due_tick_waits_for_the_first_answer(answer_first):
+    with adapter(lockstep=True) as a:
+        assert_unavailable(a.sample(.9))  # no scan is due: nothing to wait for
+        a.scan(1.)
+        if answer_first:
+            a.answer(1., x=3.)
+        a.tick(1.)
+        if not answer_first:
+            assert len(a.outputs) == 1
+            a.answer(1., x=3.)
+        a.wait(lambda: len(a.outputs) == 2)
+        assert a.outputs[1].header.stamp == stamp(1.)
+        assert_posed(a.outputs[1], 3.)
+
+
+def test_lockstep_no_pose_answer_and_disconnect_release_ticks():
+    with adapter(lockstep=True) as a:
+        a.scan(1.)
+        a.tick(1.)
+        assert not a.outputs
+        a.answer(1.)  # first answer, without a pose
+        a.wait(lambda: len(a.outputs) == 1)
+        assert_unavailable(a.outputs[0])
+        a.scan(1.1)
+        a.tick(1.1)
+        assert len(a.outputs) == 1
+        a.disconnect()
+        a.wait(lambda: len(a.outputs) == 2)
+        assert_unavailable(a.outputs[1])
+        a.scan(1.2)
+        assert_unavailable(a.sample(1.2))  # already disconnected: no wait

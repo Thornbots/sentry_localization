@@ -36,7 +36,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   waiting for a future scan. Consumers must check finiteness and covariance.
 - Lockstep simulation only: with `backend_result_topic` set, the adapter answers
   input `t` only after AMCL has answered every scan it has seen at or before
-  `t - backend_delay_s`, and uses no newer sample. It publishes `~/scan_seen`
+  `t - backend_delay_s`, and uses no newer sample. This includes the first scan;
+  with no backend connected, nothing waits. It publishes `~/scan_seen`
   for each scan, for the sim's `scan` chain. `TrackedMountAmcl` then answers
   every scan once on `scan_result_topic` (its pose for that scan, or an empty
   `frame_id`) and runs on sim time alone; see [config/amcl.yaml](#configamclyaml).
