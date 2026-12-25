@@ -45,6 +45,10 @@ public:
         const auto navigation = offset_.apply(*msg, navigation_frame_);
         if (navigation) {
           pub_->publish(*navigation);
+        } else if (offset_.displaced()) {
+          RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 15000,
+            "NAVIGATION UNAVAILABLE: %s is more than 0.3 m from zero, so the field position is "
+            "unknown", sub_->get_topic_name());
         }
       });
   }

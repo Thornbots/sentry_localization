@@ -579,12 +579,23 @@ fresh raw `/odom` captured after assignment and within 0.3 m of raw zero.
 It initializes EKF with raw x/y plus team start, and all other state entries
 zero. Raw stamps must be nonzero, finite in x/y, no more than 0.5 s old and
 not in the future. Waiting for referee has no deadline; after assignment,
-missing usable odometry fails closed after 15 wall seconds. No EKF runs with
-a guessed team. The first valid team is held for that run; restart bringup
+missing usable odometry fails closed after 15 wall seconds, which ends the
+launch. No EKF runs with a guessed team. The first valid team is held for that run; restart bringup
 to change teams.
 
+Raw odometry is zeroed only when the MCB boots, so it is displaced when just the
+Jetson stack restarts away from the start, or when the team arrives after the
+robot was driven. The field position is then unknown: the MCB may have booted
+anywhere, and POSE carries no MCB boot identity that could show it is still the
+boot an earlier run seeded from. The gate keeps waiting without a deadline and
+the launch, with CV and aiming, stays up. Navigation is unavailable:
+no `/localization/odom`, `/localization/map_odom`, RELOCALIZE or NAV_GOAL, and a
+`NAVIGATION UNAVAILABLE` error every 15 s. It starts by itself once raw odometry
+is back within 0.3 m of zero: return the robot to where the MCB booted, or
+reboot the MCB at the team start.
+
 `use_rf2o:=false` waits for team and a near-zero raw position before publishing
-the same field offset through passthrough. With rf2o enabled, its raw-zero
+the same field offset through passthrough, and reports a displaced start alike. With rf2o enabled, its raw-zero
 `/scan_odom` is offset into `/localization/scan_odom` before EKF fusion, so scan
 position cannot pull navigation back to zero. Input stamps, twist and covariance
 are preserved; `/odom` and rf2o's raw motion priors are unchanged.
