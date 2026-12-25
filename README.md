@@ -101,7 +101,11 @@ Other args:
   nav2's map_saver would) into `map_save_dir` (`/workspaces/isaac_ros-dev/maps`,
   the bind-mounted workspace) `/<boot time>/`, every `map_save_period_s`
   (30 s). Not slam_toolbox's `save_map`: its `map_saver_cli` process must
-  find `/map` within 2 s, and on the sentry mostly didn't. Load one back
+  find `/map` within 2 s, and on the sentry mostly didn't. A power cut during a save
+  leaves the previous pose graph loadable: each graph is serialized into its own
+  hidden `.graph-<n>/`, synced, then published as a pair by renaming the `graph` link that
+  `map.posegraph` and `map.data` point through. Copy the whole directory, or use a copy
+  that follows links, so the graph comes with them. Load one back
   with `load_map:=true map_file:=<dir>/map`. Saved-map startup currently
   uses the actual referee team's start for `slam` localization. Mapping with a
   saved graph keeps `map_start_pose: [0, 0, 0]`; blank mapping cancels the first
@@ -168,7 +172,8 @@ It reads these `config/*.yaml` files from `install/`, so rebuild with
 flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
-(success, validation, output collisions, reset stamps, timeout/busy), and the
+(success, validation, output collisions, reset stamps, timeout/busy), the
+`test_autosave` periodic-save suite (interrupted and failed saves), and the
 standalone [field-map tests](#saved-map).
 
 ## Notes

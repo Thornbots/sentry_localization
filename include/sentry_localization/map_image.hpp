@@ -37,4 +37,7 @@ std::string to_yaml(
 // Throws std::runtime_error on I/O failure.
 void write_atomic(const std::string & path, const std::string & content);
 
+// fsync an existing file or directory. Throws std::runtime_error on failure.
+void sync_path(const std::string & path);
+
 }  // namespace sentry_localization

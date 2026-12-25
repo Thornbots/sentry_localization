@@ -99,4 +99,18 @@ void write_atomic(const std::string & path, const std::string & content)
   }
 }
 
+void sync_path(const std::string & path)
+{
+  const int fd = ::open(path.c_str(), O_RDONLY);
+  if (fd < 0) {
+    throw std::runtime_error("open " + path + ": " + std::strerror(errno));
+  }
+  const int result = ::fsync(fd);
+  const int e = errno;
+  ::close(fd);
+  if (result != 0) {
+    throw std::runtime_error("fsync " + path + ": " + std::strerror(e));
+  }
+}
+
 }  // namespace sentry_localization
