@@ -68,10 +68,14 @@ public:
     backend_delay_s_ = declare_parameter("backend_delay_s", 0.0);
     const auto keep = [this](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
         if (msg.header.frame_id != map_frame_) {return;}
+        const auto & p = msg.pose.pose;
+        const auto & q = p.orientation;
+        // Ignored, so the last good sample stays usable until it ages out.
+        if (!std::isfinite(p.position.x) || !std::isfinite(p.position.y) || !std::isfinite(q.x) ||
+          !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {return;}
         const auto & c = msg.pose.covariance;
         const double t = rclcpp::Time(msg.header.stamp).seconds();
         if (!backend_.empty() && t < backend_.back().t) {backend_.clear();}
-        const auto & p = msg.pose.pose;
         backend_.push_back({t, Cov2{{{c[0], c[1]}, {c[6], c[7]}}}, c[35],
           {p.position.x, p.position.y, yaw_of(p.orientation)}});
         while (backend_.size() > 100) {backend_.pop_front();}
@@ -195,7 +199,12 @@ private:
     const auto at_backend = backend ? local_at(backend->t) : std::nullopt;
     const auto mo = backend && at_backend ? std::optional<Pose2D>(
       sentry_localization::map_correction(backend->pose, *at_backend)) : std::nullopt;
-    if (!valid_input || !mo || !backend || !sentry_localization::usable_backend_covariance(
+    const auto & p = msg.pose.pose;
+    const auto composed = mo ? std::optional<Pose2D>(sentry_localization::compose(
+        *mo, {p.position.x, p.position.y, yaw_of(p.orientation)})) : std::nullopt;
+    const bool finite_pose = composed && std::isfinite(composed->x) &&
+      std::isfinite(composed->y) && std::isfinite(composed->yaw);
+    if (!valid_input || !finite_pose || !backend || !sentry_localization::usable_backend_covariance(
       backend->cov, backend->yaw_var, backend->t, t, max_backend_age_s_)) {
       RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
         "Global pose unavailable: backend=%d paired_local=%d backend_age=%.3f covariance_valid=%d",
@@ -213,8 +222,7 @@ private:
       pub_->publish(invalid);
       return;
     }
-    const auto & p = msg.pose.pose;
-    const Pose2D pose = sentry_localization::compose(*mo, {p.position.x, p.position.y, yaw_of(p.orientation)});
+    const Pose2D pose = *composed;
     const auto & c = msg.pose.covariance;
     const Cov2 rot = sentry_localization::rotate_cov_xy(Cov2{{{c[0], c[1]}, {c[6], c[7]}}}, mo->yaw);
     const Cov2 & b = backend->cov;

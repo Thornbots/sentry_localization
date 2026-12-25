@@ -22,6 +22,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   Results retain the input capture stamp and child-frame twist. xy covariance is rotated local covariance plus backend
   covariance; yaw variance includes the backend's. The backend sample must be
   in `map`, no newer than the input and at most `max_backend_age_s` (1 s) old.
+  A backend pose with a nonfinite position or orientation is ignored, keeping
+  the last good sample, and a nonfinite composed pose is invalid.
   Nonfinite/nonpositive-semidefinite covariance is rejected, with a 1e-9
   roundoff tolerance for AMCL's zero-spread prior. In AMCL mode the adapter
   requests `/request_nomotion_update` when no backend sample exists or its age reaches 0.5 s, at most

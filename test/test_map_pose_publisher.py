@@ -8,11 +8,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """Verify stamped composition, one result per odometry input and the lockstep backend wait."""
+from contextlib import contextmanager
 import math
 from pathlib import Path
 import signal
 import subprocess
 import time
+from types import SimpleNamespace
 
 from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
@@ -219,3 +221,137 @@ def test_lockstep_backend_results_wait_for_answered_scans():
             process.wait(timeout=5)
         node.destroy_node()
         rclpy.shutdown()
+
+
+def stamp(seconds):
+    return Time(sec=int(seconds), nanosec=int(round((seconds % 1)*1e9)))
+
+
+@contextmanager
+def adapter(lockstep=False):
+    """Run map_pose_publisher against this process's publishers."""
+    rclpy.init()
+    node = rclpy.create_node('map_pose_regression_test')
+    outputs, seen = [], []
+    subscription = node.create_subscription(Odometry, '/test/map_result', outputs.append, 100)
+    node.create_subscription(Header, '/test/scan_seen', seen.append, 100)
+    odom = node.create_publisher(Odometry, '/test/local_pose', 10)
+    backend_topic = '/test/scan_result' if lockstep else '/test/backend_pose'
+    backend = node.create_publisher(PoseWithCovarianceStamped, backend_topic, 100)
+    scans = node.create_publisher(LaserScan, '/test/scan', QoSProfile(
+        depth=10, reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    executable = Path(get_package_prefix('sentry_localization')) / (
+        'lib/sentry_localization/map_pose_publisher')
+    params = {'input_topic': '/test/local_pose', 'output_topic': '/test/map_result',
+              'map_frame': 'test_map'}
+    if lockstep:
+        params.update(backend_result_topic=backend_topic, scan_topic='/test/scan',
+                      scan_seen_topic='/test/scan_seen')
+    else:
+        params.update(backend_pose_topic=backend_topic)
+    command = [str(executable), '--ros-args']
+    for name, value in params.items():
+        command += ['-p', f'{name}:={value}']
+    process = subprocess.Popen(command)
+
+    def wait(predicate):
+        end = time.monotonic() + 10
+        while not predicate():
+            assert process.poll() is None
+            assert time.monotonic() < end
+            rclpy.spin_once(node, timeout_sec=.01)
+
+    def flush():
+        end = time.monotonic() + .15
+        wait(lambda: time.monotonic() >= end)
+
+    def tick(seconds, frame='test_nav', x=0., cov=None):
+        message = Odometry()
+        message.header.stamp = stamp(seconds)
+        message.header.frame_id, message.child_frame_id = frame, 'root'
+        message.pose.pose.position.x = x
+        message.pose.pose.orientation.w = 1.
+        for index, value in (cov or {}).items():
+            message.pose.covariance[index] = value
+        odom.publish(message)
+        flush()
+
+    def sample(seconds, **kwargs):
+        count = len(outputs)
+        tick(seconds, **kwargs)
+        wait(lambda: len(outputs) == count + 1)
+        result = outputs[-1]
+        assert result.header.stamp == stamp(seconds)
+        assert result.header.frame_id == 'test_map'
+        return result
+
+    def answer(seconds, x=None, y=0., yaw=0., var=.01, orientation=None):
+        message = PoseWithCovarianceStamped()
+        message.header.stamp = stamp(seconds)
+        if x is not None:
+            message.header.frame_id = 'test_map'
+            message.pose.pose.position.x, message.pose.pose.position.y = x, y
+            q = message.pose.pose.orientation
+            q.z, q.w = orientation or (math.sin(yaw/2), math.cos(yaw/2))
+            message.pose.covariance[0] = message.pose.covariance[7] = var
+            message.pose.covariance[35] = var
+        backend.publish(message)
+        flush()
+
+    def scan(seconds):
+        message = LaserScan()
+        message.header.stamp, message.header.frame_id = stamp(seconds), 'lidar'
+        count = len(seen)
+        scans.publish(message)
+        wait(lambda: len(seen) > count)
+
+    try:
+        wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
+             and subscription.get_publisher_count()
+             and (not lockstep or scans.get_subscription_count()))
+        flush()
+        yield SimpleNamespace(
+            outputs=outputs, tick=tick, sample=sample, answer=answer, scan=scan, wait=wait,
+            disconnect=lambda: node.destroy_publisher(backend))
+    finally:
+        process.send_signal(signal.SIGINT)
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=5)
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def assert_unavailable(result):
+    assert math.isnan(result.pose.pose.position.x)
+    assert math.isnan(result.pose.pose.position.y)
+    assert all(math.isinf(result.pose.covariance[i]) for i in (0, 7, 35))
+
+
+def assert_posed(result, x):
+    assert abs(result.pose.pose.position.x - x) < 1e-9
+    assert math.isfinite(result.pose.pose.position.y)
+    assert all(math.isfinite(value) for value in result.pose.covariance)
+
+
+def test_nonfinite_backend_pose_is_never_published():
+    with adapter() as a:
+        assert_unavailable(a.sample(1.))
+        a.answer(1., x=1.)
+        assert_posed(a.sample(1.1), 1.)
+        for t, bad in [(1.2, {'x': math.nan}), (1.3, {'x': math.inf}),
+                       (1.4, {'x': 9., 'y': math.nan}), (1.5, {'x': 9., 'y': -math.inf}),
+                       (1.6, {'x': 9., 'orientation': (0., math.nan)}),
+                       (1.7, {'x': 9., 'orientation': (1., math.inf)})]:
+            a.answer(t, **bad)
+            assert_posed(a.sample(t), 1.)  # the last good sample stays usable
+        assert_unavailable(a.sample(2.5))  # until it ages out
+        a.answer(2.5, x=4.)
+        assert_posed(a.sample(2.6), 4.)
+        # Finite inputs whose correction overflows.
+        a.sample(3., x=-1e308)
+        a.answer(3., x=1e308)
+        assert_unavailable(a.sample(3.1))
