@@ -106,6 +106,12 @@ class Robot:
             if until and self.received.get(until):
                 return
 
+    def drive(self, distance, speed=2.0):
+        """Drive a distance, however slowly a loaded host ticks."""
+        goal = self.truth + distance
+        while self.truth < goal:
+            self.run(0.1, speed=speed)
+
     def errors(self, topic):
         """Return each received position's distance from the truth, for a parked robot."""
         return [((m.pose.pose.position.x - START[0] - self.truth) ** 2 +
@@ -132,7 +138,7 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
     robot.restart_rf2o()
     robot.start('adapter', SCAN_NAVIGATION)
     robot.run(10.0, until=scan)
-    robot.run(2.0, speed=2.0)
+    robot.drive(3.5)
     robot.run(1.0)
     assert robot.errors(scan) and robot.errors(scan)[-1] < 0.05
 
@@ -149,7 +155,7 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
     assert robot.errors(scan) and max(robot.errors(scan)) < 0.05
 
 
-def start_ekf(robot, run_directory):
+def start_ekf(robot, run_directory, *extra):
     """Start the real gate and ekf_node with the robot's configuration."""
     config = Path(__file__).parents[1] / 'config/ekf.yaml'
     robot.start('ekf', [
@@ -157,7 +163,7 @@ def start_ekf(robot, run_directory):
         '--run-directory', str(run_directory), '--red-start-x', str(START[0]),
         '--red-start-y', str(START[1]), '--blue-start-x', '5.25', '--blue-start-y', '-3.0',
         '--ros-args', '-r', '__node:=ekf_filter_node', '--params-file', str(config),
-        '-r', 'odometry/filtered:=/localization/odom'])
+        '-r', 'odometry/filtered:=/localization/odom', *extra])
 
 
 def start_localization(robot, run_directory):
@@ -176,7 +182,7 @@ def usable(robot):
 @pytest.mark.parametrize('back_to_raw_zero', [False, True])
 def test_ekf_killed_after_moving_continues_at_the_true_position(robot, tmp_path, back_to_raw_zero):
     start_localization(robot, tmp_path)
-    robot.run(2.0, speed=2.0)
+    robot.drive(3.5)
     if back_to_raw_zero:
         # Raw /odom reads zero 0.5 m from the start, so it would pass the seed gate.
         raw = robot.truth * robot.SLIP
@@ -195,12 +201,24 @@ def test_ekf_killed_after_moving_continues_at_the_true_position(robot, tmp_path,
     assert usable(robot) and max(usable(robot)) < 0.05
 
 
-def test_ekf_restarted_while_driving_publishes_no_stale_position(robot, tmp_path):
+@pytest.mark.parametrize('inputs_late', [0.0, 3.0])
+def test_ekf_restarted_while_driving_publishes_no_stale_position(robot, tmp_path, inputs_late):
     start_localization(robot, tmp_path)
     robot.run(1.0, speed=2.0)
     robot.kill('ekf')
     robot.run(1.0, speed=2.0)
-    start_ekf(robot, tmp_path)
+    if inputs_late:
+        # On a loaded host the EKF's subscriptions connect seconds after its services do.
+        start_ekf(robot, tmp_path, '-r', '/localization/ekf_input:=/late/ekf_input',
+                  '-r', '/localization/scan_odom:=/late/scan_odom')
+        for topic in ('ekf_input', 'scan_odom'):
+            late = robot.node.create_publisher(Odometry, f'/late/{topic}', 10)
+            begin = time.monotonic() + inputs_late
+            robot.node.create_subscription(
+                Odometry, f'/localization/{topic}', lambda m, p=late, begin=begin:
+                p.publish(m) if time.monotonic() > begin else None, 10)
+    else:
+        start_ekf(robot, tmp_path)
     outputs = []
     robot.node.create_subscription(Odometry, '/localization/odom', lambda m: outputs.append(
         (abs(m.pose.pose.position.x - START[0] - robot.truth), m.pose.covariance[0] ** 0.5)), 50)
