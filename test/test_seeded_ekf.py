@@ -269,8 +269,9 @@ def test_exec_preserves_launch_configuration_and_overrides_only_seed(monkeypatch
     seed = [-4.067, 0.002] + [0.0] * 13
     received = []
 
-    def wait(sim, require_team, explicit_team, *, starts):
+    def wait(sim, require_team, explicit_team, *, starts, resident):
         assert starts == STARTS
+        assert resident is False
         received.append((sim, require_team))
         return seed
 
@@ -334,7 +335,7 @@ def test_launch_gates_amcl_independently_of_room_navigation(monkeypatch, require
     actions, opaque = load_launch(
         monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')
     factory = next(action.kwargs['function'] for action in actions if isinstance(action, opaque))
-    shutdown, node = factory(NS(launch_configurations={
+    shutdown, node = factory(NS(launch_configurations={'use_sim_time': 'true',
         'seed_from_raw_odom': 'false', 'seed_require_team': str(require_team).lower(),
         'initial_x': 'invalid', 'initial_y': 'invalid', 'seed_explicit_team': 'blue'}))
     handler, = shutdown.args
@@ -370,7 +371,7 @@ def test_launch_simulation_ekf_overrides_are_opt_in(monkeypatch, configs, expect
     actions, opaque = load_launch(
         monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')
     factory = next(action.kwargs['function'] for action in actions if isinstance(action, opaque))
-    _, node = factory(NS(launch_configurations={
+    _, node = factory(NS(launch_configurations={'use_sim_time': 'true',
         'seed_require_team': 'true', **configs}))
     overrides = node.kwargs['parameters'][2:]
     if expected is None:
@@ -498,3 +499,35 @@ def test_supervision_propagates_child_signal(monkeypatch):
     assert gate.run_supervised(['backend']) == -signal.SIGTERM
     assert handlers[-1] == (signal.SIGTERM, signal.SIG_DFL)
     assert killed == [(gate.os.getpid(), signal.SIGTERM)]
+
+
+def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
+    # Raw /odom near zero proves nothing after driving: slip can hide metres.
+    messages = [ASSIGNED, later_odom(1, 0.1)]
+    fake_ros(monkeypatch, messages)
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
+    runs = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
+                              '--run-directory', str(tmp_path)]
+    assert gate.main(arguments) == 0
+    assert messages == []
+    assert 'disabled_at_startup:=true' not in runs[0][0]
+
+    monkeypatch.setitem(sys.modules, 'rclpy', None)  # a raw seed would need to import it
+    assert gate.main(arguments) == 0
+    command, _ = runs[1]
+    assert 'disabled_at_startup:=true' in command
+
+
+def test_robot_gate_outlasts_missing_odometry(monkeypatch, tmp_path):
+    messages = [ASSIGNED, *[odom(seconds=1)] * 6, later_odom(1, 0.1)]
+    node = fake_ros(monkeypatch, messages)
+    clock = iter(range(0, 10_000, 4))
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: float(next(clock)))
+    runs = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
+    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
+                                   '--run-directory', str(tmp_path)]) == 0
+    assert len(runs) == 1
+    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]

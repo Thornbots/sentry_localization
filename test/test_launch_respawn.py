@@ -24,7 +24,7 @@ EXECUTABLES = {
     'sentry_localization/seeded_ekf'}
 # Node names, as launch passes them.
 RESPAWNED = {'rf2o_laser_odometry', 'scan_navigation_publisher', 'ekf_input_publisher',
-             'map_pose_publisher'}
+             'map_pose_publisher', 'ekf_filter_node'}
 LEFT_DEAD = {'localization_container'}
 
 
@@ -131,7 +131,7 @@ def test_slam_is_left_dead(start, mode):
     assert len(stack.starts('slam_container')) == 1
 
 
-@pytest.mark.parametrize('name', sorted(RESPAWNED | LEFT_DEAD))
+@pytest.mark.parametrize('name', sorted((RESPAWNED | LEFT_DEAD) - {'ekf_filter_node'}))
 def test_simulation_leaves_a_crashed_node_dead(start, name):
     stack = start('use_sim_time:=true')
     stack.wait([name], 1)
@@ -139,3 +139,11 @@ def test_simulation_leaves_a_crashed_node_dead(start, name):
     time.sleep(3)
     assert stack.process.poll() is None
     assert len(stack.starts(name)) == 1
+
+
+def test_simulation_ends_when_the_ekf_exits(start):
+    stack = start('use_sim_time:=true')
+    stack.wait(['ekf_filter_node'], 1)
+    stack.kill('ekf_filter_node')
+    stack.process.wait(timeout=20)
+    assert len(stack.starts('ekf_filter_node')) == 1

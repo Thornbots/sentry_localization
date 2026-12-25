@@ -22,6 +22,7 @@ See README.md for the backend table, frame contract and map loading.
 """
 import atexit
 import os
+import shutil
 import tempfile
 
 from ament_index_python.packages import get_package_share_directory
@@ -170,6 +171,12 @@ def generate_launch_description():
     hardware = PythonExpression(["'", use_sim_time, "'.lower() != 'true'"])
     respawn = {'respawn': hardware, 'respawn_delay': 2.0, 'respawn_max_retries': 100}
 
+    # Tells a respawned seeded_ekf that this launch already ran one. Empty in simulation.
+    run_directory = tempfile.mkdtemp(prefix='sentry_localization_')
+    atexit.register(shutil.rmtree, run_directory, ignore_errors=True)
+    run_argument = ['--run-directory=', PythonExpression(
+        ["'' if '", use_sim_time, f"'.lower() == 'true' else '{run_directory}'"])]
+
     # UDP-only FastDDS profile (config/fastdds_no_shm.xml): SharedMemTransport
     # init was seen hanging at node startup when /dev/shm held stale
     # fastrtps_* segments from SIGKILLed runs. Same fix as thornbots_pkg's
@@ -220,7 +227,7 @@ def generate_launch_description():
     )
 
     def make_ekf(context):
-        arguments = [*start_arguments, '--seed-use-sim-time', use_sim_time,
+        arguments = [*start_arguments, '--seed-use-sim-time', use_sim_time, run_argument,
                      '--known-team', context.launch_configurations.get('seed_known_team', 'none')]
         if context.launch_configurations['seed_require_team'].lower() == 'true':
             arguments.append('--require-team')
@@ -262,8 +269,10 @@ def generate_launch_description():
                 },
                 *override_files,
             ],
+            **respawn,
         )
-
+        if context.launch_configurations.get('use_sim_time', '').lower() != 'true':
+            return [node]
         shutdown = RegisterEventHandler(OnProcessExit(
             target_action=node,
             on_exit=[EmitEvent(event=Shutdown(reason='EKF process exited'))]))
