@@ -191,7 +191,8 @@ Simulation keeps the team-start offset.
 slip makes raw odometry wrong even when it reads zero, so `seeded_ekf` records the first seed in
 a directory made per launch, and a later process starts its filter disabled. It takes the
 position from `/localization/scan_odom`, which kept its offset, hands it to the filter with a
-0.5 m std-dev and only then enables it. Until the next scan position `mcb_relay` ignores
+0.5 m std-dev and only then enables it. Each scan refreshes that position until the EKF is seen
+publishing, since its inputs can connect seconds after it starts. Until the next scan position `mcb_relay` ignores
 these poses. If scan position was lost too, nothing can place the robot: no
 `/localization/odom`, and `NAVIGATION UNAVAILABLE: the EKF restarted` every 15 s until the
 stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.

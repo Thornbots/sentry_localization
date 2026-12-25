@@ -145,7 +145,8 @@ def resume_navigation(child, stopping, use_sim_time):
     Wheel slip makes raw /odom useless after the robot has moved, even near zero. The scan
     adapter kept its field offset while the EKF was dead, so /localization/scan_odom still
     continues the old navigation pose. The EKF starts disabled, so it publishes nothing until
-    it has acknowledged that position. No scan position, no navigation.
+    it has acknowledged that position. Its inputs can connect seconds later, so every scan
+    refreshes the position until the EKF is seen publishing. No scan position, no navigation.
     """
     import rclpy
     from nav_msgs.msg import Odometry
@@ -159,8 +160,8 @@ def resume_navigation(child, stopping, use_sim_time):
         Parameter('use_sim_time', value=use_sim_time)])
     set_pose = node.create_client(SetPose, '/set_pose')
     enable = node.create_client(Empty, '/enable')
-    scans = 0
     velocity = request = None
+    enabled = publishing = False
     requested_at = 0.0
 
     def receive_velocity(message):
@@ -168,16 +169,12 @@ def resume_navigation(child, stopping, use_sim_time):
         velocity = message
 
     def receive_scan(message):
-        nonlocal scans, request, requested_at
+        nonlocal request, requested_at
         now = node.get_clock().now()
         position = initial_state(message, now.nanoseconds)
-        ready = set_pose.service_is_ready() and enable.service_is_ready()
-        if not ready or position is None or velocity is None or initial_state(
-                velocity, now.nanoseconds) is None:
-            scans = 0
-            return
-        scans += 1  # several, so the EKF's own subscriptions have connected too
-        if scans < 5 or request is not None:
+        if (request is not None or position is None or velocity is None
+                or initial_state(velocity, now.nanoseconds) is None
+                or not set_pose.service_is_ready()):
             return
         stamp = message.header.stamp
         age = now.nanoseconds * 1e-9 - stamp.sec - stamp.nanosec * 1e-9
@@ -193,23 +190,30 @@ def resume_navigation(child, stopping, use_sim_time):
         request = set_pose.call_async(call)
         requested_at = time.monotonic()
 
+    def receive_output(message):
+        nonlocal publishing
+        publishing = enabled  # an earlier one is the old EKF exiting
+
     node.create_subscription(Odometry, '/localization/ekf_input', receive_velocity, 10)
     node.create_subscription(Odometry, '/localization/scan_odom', receive_scan, 10)
+    node.create_subscription(Odometry, '/localization/odom', receive_output, 10)
     node.get_logger().warning('EKF restarted: continuing from /localization/scan_odom')
     deadline = time.monotonic() + WAIT_SECONDS
     enabling = False
     try:
         while child.poll() is None and not stopping:
             rclpy.spin_once(node, timeout_sec=0.1)
+            if enabled and publishing:
+                node.get_logger().info('Navigation continues after the EKF restart')
+                return
             if request is not None and request.done():
-                if enabling:
-                    node.get_logger().info('Navigation continues after the EKF restart')
-                    return
-                request = enable.call_async(Empty.Request())
-                enabling = True
-            elif request is not None and not enabling and time.monotonic() - requested_at > 1.0:
+                enabled = enabled or enabling
+                enabling = not enabled
+                request = enable.call_async(Empty.Request()) if enabling else None
+                requested_at = time.monotonic()
+            elif request is not None and time.monotonic() - requested_at > 1.0:
                 request = None  # unanswered, for example by the old EKF as it exited
-                scans = 0
+                enabling = False
             if time.monotonic() >= deadline:
                 deadline = time.monotonic() + WAIT_SECONDS
                 node.get_logger().error(
