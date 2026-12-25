@@ -47,6 +47,12 @@ struct PoseCov
 // given root->tracked at the same stamp. The covariance gains the lever arm's yaw terms.
 PoseCov root_from_tracked(const PoseCov & map_tracked, const Pose2D & root_tracked);
 
+// Where a restarted AMCL starts: map->root now, from the last good map->nav_odom, `age_s`
+// old, and today's nav_odom->root. Navigation drift since then widens the covariance.
+PoseCov resume_pose(const PoseCov & map_nav, const Pose2D & nav_root, double age_s);
+constexpr double kResumeMaxAge = 10.0;    // s; 0.5 m of assumed drift
+constexpr double kResumeDriftRate = 0.05;  // m std-dev per second; rf2o read within 3%
+
 // A backend covariance is usable only at/after its stamp, within its lifetime,
 // and with finite nonnegative yaw variance and positive-semidefinite xy covariance.
 bool usable_backend_covariance(const Cov2 & cov, double yaw_var,

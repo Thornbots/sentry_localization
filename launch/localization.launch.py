@@ -326,6 +326,9 @@ def generate_launch_description():
                 "'lidar' if '", localization_mode, "' in ('slam', 'mapping') else ''"]),
             'nomotion_update_service': PythonExpression([
                 "'/request_nomotion_update' if '", localization_mode, "' == 'amcl' else ''"]),
+            'correction_topic': PythonExpression([
+                "'/localization/map_correction' if '", localization_mode, "' == 'amcl' and '",
+                use_sim_time, "'.lower() != 'true' else ''"]),
         }],
         **respawn,
     )
@@ -351,9 +354,13 @@ def generate_launch_description():
     amcl_container = Node(
         package='sentry_localization', executable='seeded_ekf',
         name='localization_container',
-        arguments=[*start_arguments, '--seed-use-sim-time', use_sim_time, '--backend', 'amcl'],
+        arguments=[*start_arguments, '--seed-use-sim-time', use_sim_time, run_argument,
+                   '--backend', 'amcl'],
         output='screen',
         condition=IfCondition(amcl_selected),
+        # It resumes from map_correction, which is only worth much while the EKF limits drift.
+        **{**respawn, 'respawn': PythonExpression([
+            "'", use_sim_time, "'.lower() != 'true' and ", ekf_selected])},
         parameters=[amcl_params_file, {
             'use_sim_time': use_sim_time,
             'yaml_filename': map_yaml_file,

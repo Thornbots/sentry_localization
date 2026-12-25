@@ -221,6 +221,54 @@ def resume_navigation(child, stopping, use_sim_time):
         rclpy.try_shutdown()
 
 
+def last_correction(use_sim_time):
+    """
+    Return parameters that resume AMCL from the last map->nav_odom it produced.
+
+    map_pose_publisher retains it. The backend judges its age at its first scan, and without
+    one starts no filter, so this only waits long enough to receive a retained message.
+    """
+    import rclpy
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    from rclpy.parameter import Parameter
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+
+    rclpy.init(args=[])
+    node = rclpy.create_node('amcl_resume_gate', parameter_overrides=[
+        Parameter('use_sim_time', value=use_sim_time)])
+    received = []
+    node.create_subscription(
+        PoseWithCovarianceStamped, '/localization/map_correction', received.append,
+        QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    parameters = {'resume': 'true'}
+    try:
+        deadline = time.monotonic() + 3.0
+        while rclpy.ok() and not received and time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        if not rclpy.ok():
+            return None
+    except KeyboardInterrupt:
+        return None
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+    if received:
+        message = received[-1]
+        pose = message.pose.pose
+        correction = [pose.position.x, pose.position.y,
+                      2.0 * math.atan2(pose.orientation.z, pose.orientation.w)]
+        covariance = [float(message.pose.covariance[6 * i + j]) for i in (0, 1, 5) for j in (0, 1, 5)]
+        if all(math.isfinite(value) for value in correction + covariance):
+            stamp = message.header.stamp
+            def array(values):  # always with a decimal point: ROS types 1e-05 by its spelling
+                return '[' + ', '.join(f'{value:.12f}' for value in values) + ']'
+
+            parameters.update({
+                'resume_correction': array(correction), 'resume_covariance': array(covariance),
+                'resume_stamp_ns': stamp.sec * 1_000_000_000 + stamp.nanosec})
+    return parameters
+
+
 def run_supervised(command, while_starting=None):
     """
     Run the EKF or backend as a child and forward stop signals to it.
@@ -281,7 +329,8 @@ def main(argv=None):
                         'data, whose arrival would set the process start time. EKF only.')
     parser.add_argument('--run-directory', default='',
                         help='Robot only: directory launch makes for this run. Records that the '
-                        'EKF was seeded, so a respawned one never seeds from raw /odom again.')
+                        'EKF or AMCL was seeded, so a respawned one never starts from raw '
+                        '/odom or the team start again.')
     for team in ('red', 'blue'):
         for axis in ('x', 'y'):
             parser.add_argument(f'--{team}-start-{axis}', type=float, required=True)
@@ -303,9 +352,14 @@ def main(argv=None):
             command = [executable, *ros_arguments]
         if options.known_team != 'none' and options.backend:
             parser.error('--known-team is for the EKF; the map backend waits for the referee')
-        seeded = os.path.join(options.run_directory, 'ekf_seeded') if options.run_directory else ''
-        restarted = bool(seeded) and not options.backend and os.path.exists(seeded)
-        if restarted:
+        seeded = os.path.join(options.run_directory, f"{options.backend or 'ekf'}_seeded"
+                              ) if options.run_directory else ''
+        restarted = bool(seeded) and os.path.exists(seeded)
+        if restarted and options.backend:
+            if options.backend != 'amcl':
+                parser.error('only AMCL can resume; leave another backend dead')
+            seed = last_correction(options.seed_use_sim_time == 'true')
+        elif restarted:
             seed = [0.0] * 15  # replaced before anything is published
         elif options.known_team != 'none':
             seed = list(starts[options.known_team == 'blue']) + [0.0] * 13
@@ -321,6 +375,10 @@ def main(argv=None):
             return 0
         if '--ros-args' not in ros_arguments:
             command.append('--ros-args')
+        if restarted and options.backend:
+            for key, value in seed.items():
+                command.extend(['-p', f'{key}:={value}'])
+            return run_supervised(command)
         if options.backend == 'amcl':
             for key, value in {'set_initial_pose': 'true', 'initial_pose.x': seed[0],
                                'initial_pose.y': seed[1], 'initial_pose.yaw': 0.0}.items():
@@ -333,9 +391,9 @@ def main(argv=None):
                 command.extend(['-p', 'disabled_at_startup:=true'])
                 return run_supervised(command, lambda child, stopping: resume_navigation(
                     child, stopping, options.seed_use_sim_time == 'true'))
-            if seeded:
-                with open(seeded, 'w'):
-                    pass
+        if seeded:
+            with open(seeded, 'w'):
+                pass
         return run_supervised(command)
     except (TimeoutError, RuntimeError, OSError) as error:
         print(f'seeded_ekf: {error}', file=sys.stderr)

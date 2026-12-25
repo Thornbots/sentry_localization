@@ -57,6 +57,28 @@ TEST(MapPoseCore, RotationTurnsOdomPositionThenTranslates)
   expect_approx(p.yaw, M_PI / 2);
 }
 
+// A restarted AMCL parked where its last pose was gets that pose and covariance back, plus
+// drift; one that drove on gets the same correction applied to where navigation is now.
+TEST(MapPoseCore, ResumePoseAppliesTheLastCorrectionToNavigationNow)
+{
+  const sentry_localization::PoseCov last{{-3.0, 1.0, 0.1},
+    {{{0.04, 0.01, 0.0}, {0.01, 0.02, 0.0}, {0.0, 0.0, 0.005}}}};
+  const Pose2D nav_then{-2.8, 1.2, 0.0};
+  const auto correction = sentry_localization::root_from_tracked(last, nav_then);
+  const auto parked = sentry_localization::resume_pose(correction, nav_then, 4.0);
+  EXPECT_NEAR(parked.pose.x, -3.0, 1e-12);
+  EXPECT_NEAR(parked.pose.y, 1.0, 1e-12);
+  EXPECT_NEAR(parked.pose.yaw, 0.1, 1e-12);
+  EXPECT_NEAR(parked.cov[0][0], 0.04 + 0.04, 1e-12);  // 0.2 m of drift in 4 s
+  EXPECT_NEAR(parked.cov[0][1], 0.01, 1e-12);
+  EXPECT_NEAR(parked.cov[1][1], 0.02 + 0.04, 1e-12);
+
+  const auto moved = sentry_localization::resume_pose(correction, {-0.8, 1.2, 0.0}, 4.0);
+  EXPECT_NEAR(moved.pose.x, -3.0 + 2.0 * std::cos(0.1), 1e-12);
+  EXPECT_NEAR(moved.pose.y, 1.0 + 2.0 * std::sin(0.1), 1e-12);
+  EXPECT_GT(moved.cov[1][1], parked.cov[1][1] + 0.9 * 4.0 * 0.005);  // yaw over 2 m
+}
+
 TEST(MapPoseCore, YawWraps)
 {
   expect_approx(compose({0.0, 0.0, 3.0}, {0.0, 0.0, 3.0}).yaw, 6.0 - 2 * M_PI);
