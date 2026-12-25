@@ -182,7 +182,7 @@ def usable(robot):
 @pytest.mark.parametrize('back_to_raw_zero', [False, True])
 def test_ekf_killed_after_moving_continues_at_the_true_position(robot, tmp_path, back_to_raw_zero):
     start_localization(robot, tmp_path)
-    robot.run(2.0, speed=2.0)
+    robot.drive(3.5)
     if back_to_raw_zero:
         # Raw /odom reads zero 0.5 m from the start, so it would pass the seed gate.
         raw = robot.truth * robot.SLIP
