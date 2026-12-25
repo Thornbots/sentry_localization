@@ -169,8 +169,7 @@ flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), and the
-standalone [field-map tests](#saved-map). `test_late_scan_position` runs the real
-EKF on late rf2o positions.
+standalone [field-map tests](#saved-map).
 
 ## Notes
 
@@ -449,7 +448,7 @@ fused. Two settings go together:
 Neither is safe alone. Real `ekf_node`, exact inputs, 4 m/s cruise, pose true mid-sweep
 (2026-12-25): -0.093 m with neither, +0.176 m with replay alone, -0.085 m with
 the offset alone, +0.001 m with both. An offset wrong by `d` seconds leaves
-`speed * d` metres of error. The driver's stamp is not yet checked against the sweep on the
+`speed * d` metres of error. `test_late_scan_position` fails without either. The driver's stamp is not yet checked against the sweep on the
 robot ([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)).
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`
