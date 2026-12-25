@@ -19,8 +19,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   `map->root` pose and interpolated local `nav_odom->root` at the **same backend
   capture stamp**, then composed with the input pose. No global TF lookup or
   latest-TF fallback is used: AMCL future-dates TF by its transform tolerance.
-  Results retain the input capture stamp and child-frame twist. xy covariance is rotated local covariance plus backend
-  covariance; yaw variance includes the backend's. The backend sample must be
+  Results retain the input capture stamp and child-frame twist. The pose covariance is the local one rotated into `map`,
+  cross terms included, plus the backend's xy covariance and yaw variance. The backend sample must be
   in `map`, no newer than the input and at most `max_backend_age_s` (1 s) old.
   A backend pose with a nonfinite position or orientation is ignored, keeping
   the last good sample, and a nonfinite composed pose is invalid.

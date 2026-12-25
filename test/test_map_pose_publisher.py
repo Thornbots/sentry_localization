@@ -400,3 +400,13 @@ def test_lockstep_no_pose_answer_and_disconnect_release_ticks():
         assert_unavailable(a.outputs[1])
         a.scan(1.2)
         assert_unavailable(a.sample(1.2))  # already disconnected: no wait
+
+
+def test_map_covariance_rotates_the_position_yaw_terms():
+    with adapter() as a:
+        assert_unavailable(a.sample(.9))
+        a.answer(1., x=0., yaw=math.pi/2, var=0.)
+        result = a.sample(1., cov={0: 4., 5: 1.5, 30: 1.5, 7: 1., 35: 1.})
+        expected = {0: 1., 1: 0., 5: 0., 6: 0., 7: 4., 11: 1.5, 30: 0., 31: 1.5, 35: 1.}
+        for index, value in expected.items():
+            assert abs(result.pose.covariance[index] - value) < 1e-9, index

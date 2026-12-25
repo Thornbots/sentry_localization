@@ -226,7 +226,6 @@ private:
     }
     const Pose2D pose = *composed;
     const auto & c = msg.pose.covariance;
-    const Cov2 rot = sentry_localization::rotate_cov_xy(Cov2{{{c[0], c[1]}, {c[6], c[7]}}}, mo->yaw);
     const Cov2 & b = backend->cov;
 
     nav_msgs::msg::Odometry out;
@@ -238,11 +237,11 @@ private:
     out.pose.pose.position.z = p.position.z;
     out.pose.pose.orientation.z = std::sin(pose.yaw / 2.0);
     out.pose.pose.orientation.w = std::cos(pose.yaw / 2.0);
-    out.pose.covariance = c;
-    out.pose.covariance[0] = rot[0][0] + b[0][0];
-    out.pose.covariance[1] = rot[0][1] + b[0][1];
-    out.pose.covariance[6] = rot[0][1] + b[0][1];
-    out.pose.covariance[7] = rot[1][1] + b[1][1];
+    out.pose.covariance = sentry_localization::rotate_pose_cov(c, mo->yaw);
+    out.pose.covariance[0] += b[0][0];
+    out.pose.covariance[1] += b[0][1];
+    out.pose.covariance[6] = out.pose.covariance[1];
+    out.pose.covariance[7] += b[1][1];
     out.pose.covariance[35] = std::max(0.0, c[35] + backend->yaw_var);
     out.twist = msg.twist;
     pub_->publish(out);

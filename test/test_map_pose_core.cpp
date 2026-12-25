@@ -20,8 +20,9 @@
 
 using sentry_localization::compose;
 using sentry_localization::Cov2;
+using sentry_localization::Cov6;
 using sentry_localization::Pose2D;
-using sentry_localization::rotate_cov_xy;
+using sentry_localization::rotate_pose_cov;
 
 namespace
 {
@@ -61,21 +62,76 @@ TEST(MapPoseCore, YawWraps)
   expect_approx(compose({0.0, 0.0, 3.0}, {0.0, 0.0, 3.0}).yaw, 6.0 - 2 * M_PI);
 }
 
-TEST(MapPoseCore, CovRotationQuarterTurnSwapsAxes)
+namespace
 {
-  const Cov2 r = rotate_cov_xy({{{4.0, 0.0}, {0.0, 1.0}}}, M_PI / 2);
-  expect_approx(r[0][0], 1.0);
-  expect_approx(r[0][1], 0.0);
-  expect_approx(r[1][0], 0.0);
-  expect_approx(r[1][1], 4.0);
+// x-y-yaw correlation 1.5 between x and yaw, as a row-major 6x6.
+Cov6 x_yaw_fixture()
+{
+  Cov6 c{};
+  c[0] = 4.0; c[5] = c[30] = 1.5; c[7] = 1.0; c[35] = 1.0;
+  return c;
 }
 
-TEST(MapPoseCore, CovRotationKeepsTraceAndSymmetry)
+void expect_symmetric_psd(const Cov6 & c)
 {
-  const Cov2 r = rotate_cov_xy({{{3.0, 0.5}, {0.5, 2.0}}}, 0.7);
-  expect_approx(r[0][0] + r[1][1], 5.0);
-  EXPECT_EQ(r[0][1], r[1][0]);
-  expect_approx(r[0][0] * r[1][1] - r[0][1] * r[0][1], 3.0 * 2.0 - 0.25);
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j < 6; ++j) {EXPECT_NEAR(c[6 * i + j], c[6 * j + i], 1e-12);}
+  }
+  // LDL^T pivots of a PSD matrix are nonnegative, and a zero pivot has a zero column.
+  Cov6 a = c;
+  for (int k = 0; k < 6; ++k) {
+    const double pivot = a[7 * k];
+    ASSERT_GE(pivot, -1e-9);
+    for (int i = k + 1; i < 6; ++i) {
+      if (pivot <= 1e-9) {
+        EXPECT_NEAR(a[6 * i + k], 0.0, 1e-9);
+        continue;
+      }
+      for (int j = k + 1; j < 6; ++j) {a[6 * i + j] -= a[6 * i + k] * a[6 * k + j] / pivot;}
+    }
+  }
+}
+
+void expect_cov(const Cov6 & actual, const Cov6 & expected)
+{
+  for (int i = 0; i < 36; ++i) {EXPECT_NEAR(actual[i], expected[i], 1e-12) << i;}
+}
+}  // namespace
+
+TEST(MapPoseCore, CovRotationQuarterTurnMovesAxesAndYawCorrelation)
+{
+  const Cov6 r = rotate_pose_cov(x_yaw_fixture(), M_PI / 2);
+  Cov6 expected{};
+  expected[0] = 1.0; expected[7] = 4.0; expected[11] = expected[31] = 1.5; expected[35] = 1.0;
+  expect_cov(r, expected);
+  expect_symmetric_psd(r);
+}
+
+TEST(MapPoseCore, CovRotationInverseAndIdentity)
+{
+  const Cov6 cov = x_yaw_fixture();
+  expect_cov(rotate_pose_cov(cov, 0.0), cov);
+  const Cov6 back = rotate_pose_cov(cov, -M_PI / 2);
+  Cov6 expected{};
+  expected[0] = 1.0; expected[7] = 4.0; expected[11] = expected[31] = -1.5; expected[35] = 1.0;
+  expect_cov(back, expected);
+  expect_symmetric_psd(back);
+  expect_cov(rotate_pose_cov(rotate_pose_cov(cov, 0.7), -0.7), cov);
+}
+
+TEST(MapPoseCore, CovRotationKeepsAFullMatrixSymmetricAndPsd)
+{
+  // A A^T for a dense A has every cross term.
+  Cov6 cov{};
+  for (int i = 0; i < 6; ++i) {
+    for (int j = 0; j < 6; ++j) {
+      for (int k = 0; k < 6; ++k) {
+        cov[6 * i + j] += std::sin(1.0 + i + 7 * k) * std::sin(1.0 + j + 7 * k);
+      }
+    }
+  }
+  expect_symmetric_psd(rotate_pose_cov(cov, 0.7));
+  expect_cov(rotate_pose_cov(rotate_pose_cov(cov, 0.7), -0.7), cov);
 }
 
 TEST(MapPoseCore, BackendCovarianceMustBeCurrentFiniteAndPositiveSemidefinite)

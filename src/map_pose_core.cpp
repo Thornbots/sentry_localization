@@ -50,17 +50,26 @@ bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
     std::isfinite(yaw_var) && yaw_var >= -1e-9;
 }
 
-Cov2 rotate_cov_xy(const Cov2 & cov_xy, double yaw)
+Cov6 rotate_pose_cov(const Cov6 & cov, double yaw)
 {
-  const double a = cov_xy[0][0];
-  const double b = cov_xy[0][1];
-  const double d = cov_xy[1][1];
-  const double c = std::cos(yaw);
-  const double s = std::sin(yaw);
-  const double xx = c * c * a - 2 * c * s * b + s * s * d;
-  const double yy = s * s * a + 2 * c * s * b + c * c * d;
-  const double xy = c * s * (a - d) + (c * c - s * s) * b;
-  return {{{xx, xy}, {xy, yy}}};
+  const double c = std::cos(yaw), s = std::sin(yaw);
+  Cov6 out = cov;
+  // x/y and roll/pitch: rotate the rows, then the columns.
+  for (const int a : {0, 3}) {
+    for (int col = 0; col < 6; ++col) {
+      const double u = out[6 * a + col], v = out[6 * (a + 1) + col];
+      out[6 * a + col] = c * u - s * v;
+      out[6 * (a + 1) + col] = s * u + c * v;
+    }
+  }
+  for (const int a : {0, 3}) {
+    for (int row = 0; row < 6; ++row) {
+      const double u = out[6 * row + a], v = out[6 * row + a + 1];
+      out[6 * row + a] = c * u - s * v;
+      out[6 * row + a + 1] = s * u + c * v;
+    }
+  }
+  return out;
 }
 
 }  // namespace sentry_localization
