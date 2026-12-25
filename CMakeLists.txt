@@ -89,6 +89,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_field_map test/test_field_map.py TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ENV "PYTEST_ADDOPTS=-p no:anyio")
+  ament_add_pytest_test(test_late_scan_position test/test_late_scan_position.py TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
   set(SENTRY_FIELD_MAP_WORLD "" CACHE FILEPATH "Optional corrected-field SDF for map reproduction tests")
   if(SENTRY_FIELD_MAP_WORLD)
     if(NOT EXISTS "${SENTRY_FIELD_MAP_WORLD}")

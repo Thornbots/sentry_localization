@@ -33,6 +33,9 @@ public:
       declare_parameter("require_team", true),
       declare_parameter("explicit_team", std::string("")))
   {
+    // Seconds from the input's stamp to when its pose was true; see README.md (ekf.yaml).
+    const auto stamp_offset =
+      rclcpp::Duration::from_seconds(declare_parameter("stamp_offset_s", 0.0));
     navigation_frame_ = declare_parameter("navigation_frame", std::string("nav_odom"));
     pub_ = create_publisher<nav_msgs::msg::Odometry>("/localization/odom", 10);
     team_sub_ = create_subscription<dji_serial_bridge::msg::RefSysStatus>(
@@ -41,9 +44,10 @@ public:
         offset_.observe(msg->robot_id, msg->is_on_blue_team);
       });
     sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](nav_msgs::msg::Odometry::UniquePtr msg) {
-        const auto navigation = offset_.apply(*msg, navigation_frame_);
+      "/odom", 10, [this, stamp_offset](nav_msgs::msg::Odometry::UniquePtr msg) {
+        auto navigation = offset_.apply(*msg, navigation_frame_);
         if (navigation) {
+          navigation->header.stamp = rclcpp::Time(navigation->header.stamp) + stamp_offset;
           pub_->publish(*navigation);
         }
       });
