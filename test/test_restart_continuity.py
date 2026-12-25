@@ -106,6 +106,12 @@ class Robot:
             if until and self.received.get(until):
                 return
 
+    def drive(self, distance, speed=2.0):
+        """Drive a distance, however slowly a loaded host ticks."""
+        goal = self.truth + distance
+        while self.truth < goal:
+            self.run(0.1, speed=speed)
+
     def errors(self, topic):
         """Return each received position's distance from the truth, for a parked robot."""
         return [((m.pose.pose.position.x - START[0] - self.truth) ** 2 +
@@ -132,7 +138,7 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
     robot.restart_rf2o()
     robot.start('adapter', SCAN_NAVIGATION)
     robot.run(10.0, until=scan)
-    robot.run(2.0, speed=2.0)
+    robot.drive(3.5)
     robot.run(1.0)
     assert robot.errors(scan) and robot.errors(scan)[-1] < 0.05
 
