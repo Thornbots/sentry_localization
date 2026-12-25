@@ -83,6 +83,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_save_now test/test_save_now.py TIMEOUT 90
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ENV "PYTEST_ADDOPTS=-p no:anyio")
+  ament_add_pytest_test(test_autosave test/test_autosave.py TIMEOUT 90
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
   ament_add_pytest_test(test_seeded_ekf test/test_seeded_ekf.py TIMEOUT 30
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ENV "PYTEST_ADDOPTS=-p no:anyio")
