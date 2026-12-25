@@ -16,7 +16,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   and deviations are owned by [thornbots_pkg](../thornbots_pkg/README.md#pose_translator).
 - Out: `/localization/map_odom` under `slam`/`mapping`/`amcl`, one result for
   every `/localization/odom` input. A correction is derived from the backend's
-  `map->root` pose and interpolated local `nav_odom->root` at the **same backend
+  `map->root` pose (for slam_toolbox, its `map->lidar` pose converted with the
+  `root->lidar` TF at the pose stamp) and interpolated local `nav_odom->root` at the **same backend
   capture stamp**, then composed with the input pose. No global TF lookup or
   latest-TF fallback is used: AMCL future-dates TF by its transform tolerance.
   Results retain the input capture stamp and child-frame twist. The pose covariance is the local one rotated into `map`,
@@ -449,6 +450,10 @@ relative to heading-fixed `root`; a fixed cached mount interprets head motion as
 robot motion. Using the sensor itself as SLAM's tracking base makes that cached
 transform identity. The stamped `nav_odom->lidar` lookup carries the head's yaw
 and offset on every scan; `map->nav_odom` still corrects the public root pose.
+slam_toolbox's `/pose` and `map_start_pose` are therefore lidar poses. `map_pose_publisher`
+(`backend_frame: lidar`) converts the first to root, covariance included, and the backend
+(`start_pose_frame: root`) converts the team start to the lidar at the first scan. Until TF
+covers a pose's stamp, that pose is not used.
 AMCL and rf2o keep their `root` base and refresh the moving mount each scan
 ([AMCL](#configamclyaml)). This does not compensate physical scan
 tilt or height changes missing from the planar TF tree.

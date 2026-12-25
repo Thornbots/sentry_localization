@@ -36,6 +36,17 @@ Pose2D compose(const Pose2D & map_odom, const Pose2D & odom_root);
 // map->nav_odom from backend map->root and local nav_odom->root at one stamp.
 Pose2D map_correction(const Pose2D & map_root, const Pose2D & nav_root);
 
+// A planar pose in map with its covariance; cov is [x, y, yaw].
+struct PoseCov
+{
+  Pose2D pose;
+  std::array<std::array<double, 3>, 3> cov;
+};
+
+// map->root from a backend that tracks another frame (slam_toolbox tracks the lidar),
+// given root->tracked at the same stamp. The covariance gains the lever arm's yaw terms.
+PoseCov root_from_tracked(const PoseCov & map_tracked, const Pose2D & root_tracked);
+
 // A backend covariance is usable only at/after its stamp, within its lifetime,
 // and with finite nonnegative yaw variance and positive-semidefinite xy covariance.
 bool usable_backend_covariance(const Cov2 & cov, double yaw_var,

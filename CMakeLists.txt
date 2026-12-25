@@ -29,6 +29,7 @@ find_package(Boost REQUIRED COMPONENTS serialization)
 find_package(TBB REQUIRED)
 find_package(slam_toolbox REQUIRED)
 find_package(tf2 REQUIRED)
+find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
 # Pure logic (no rclcpp), unit-tested.
@@ -41,9 +42,9 @@ add_executable(passthrough_odom_publisher src/passthrough_odom_publisher.cpp)
 add_executable(localization_backend src/localization_backend.cpp)
 ament_target_dependencies(localization_backend
   geometry_msgs rclcpp rclcpp_components nav2_amcl nav2_map_server nav2_lifecycle_manager slam_toolbox
-  sensor_msgs tf2 tf2_ros)
+  sensor_msgs tf2 tf2_geometry_msgs tf2_ros)
 # slam_toolbox exports its backend libraries separately from its rosidl targets.
-target_link_libraries(localization_backend ${slam_toolbox_LIBRARIES} Boost::serialization TBB::tbb)
+target_link_libraries(localization_backend ${PROJECT_NAME}_core ${slam_toolbox_LIBRARIES} Boost::serialization TBB::tbb)
 target_include_directories(passthrough_odom_publisher PRIVATE include)
 ament_target_dependencies(passthrough_odom_publisher dji_serial_bridge nav_msgs rclcpp)
 add_executable(ekf_input_publisher src/ekf_input_publisher.cpp)
@@ -53,7 +54,7 @@ ament_target_dependencies(ekf_input_publisher nav_msgs rclcpp)
 add_executable(map_pose_publisher src/map_pose_publisher.cpp)
 target_link_libraries(map_pose_publisher ${PROJECT_NAME}_core)
 ament_target_dependencies(map_pose_publisher geometry_msgs nav_msgs rclcpp sensor_msgs std_msgs
-  std_srvs)
+  std_srvs tf2 tf2_ros)
 
 add_executable(map_autosaver src/map_autosaver.cpp)
 target_link_libraries(map_autosaver ${PROJECT_NAME}_core)
@@ -78,7 +79,7 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   find_package(ament_cmake_pep257 REQUIRED)
   find_package(ament_cmake_pytest REQUIRED)
-  ament_add_pytest_test(test_map_pose_publisher test/test_map_pose_publisher.py TIMEOUT 40
+  ament_add_pytest_test(test_map_pose_publisher test/test_map_pose_publisher.py TIMEOUT 60
     APPEND_ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1)
   ament_add_pytest_test(test_save_now test/test_save_now.py TIMEOUT 90
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}

@@ -37,6 +37,22 @@ Pose2D map_correction(const Pose2D & map_root, const Pose2D & nav_root)
     s*nav_root.x-c*nav_root.y, -nav_root.yaw});
 }
 
+PoseCov root_from_tracked(const PoseCov & map_tracked, const Pose2D & root_tracked)
+{
+  PoseCov out{map_correction(map_tracked.pose, root_tracked), {}};
+  // d(root)/d(tracked yaw): the map-frame arm from tracked to root, turned by +90 deg.
+  const double jx = -(out.pose.y - map_tracked.pose.y), jy = out.pose.x - map_tracked.pose.x;
+  const double J[3][3] = {{1, 0, jx}, {0, 1, jy}, {0, 0, 1}};
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) {out.cov[r][c] += J[r][i] * map_tracked.cov[i][k] * J[c][k];}
+      }
+    }
+  }
+  return out;
+}
+
 bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
   double backend_t, double pose_t, double max_age_s)
 {
