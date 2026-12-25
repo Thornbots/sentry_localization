@@ -19,9 +19,11 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   `map->root` pose and interpolated local `nav_odom->root` at the **same backend
   capture stamp**, then composed with the input pose. No global TF lookup or
   latest-TF fallback is used: AMCL future-dates TF by its transform tolerance.
-  Results retain the input capture stamp and child-frame twist. xy covariance is rotated local covariance plus backend
-  covariance; yaw variance includes the backend's. The backend sample must be
+  Results retain the input capture stamp and child-frame twist. The pose covariance is the local one rotated into `map`,
+  cross terms included, plus the backend's xy covariance and yaw variance. The backend sample must be
   in `map`, no newer than the input and at most `max_backend_age_s` (1 s) old.
+  A backend pose with a nonfinite position or orientation is ignored, keeping
+  the last good sample, and a nonfinite composed pose is invalid.
   Nonfinite/nonpositive-semidefinite covariance is rejected, with a 1e-9
   roundoff tolerance for AMCL's zero-spread prior. In AMCL mode the adapter
   requests `/request_nomotion_update` when no backend sample exists or its age reaches 0.5 s, at most
@@ -34,7 +36,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   waiting for a future scan. Consumers must check finiteness and covariance.
 - Lockstep simulation only: with `backend_result_topic` set, the adapter answers
   input `t` only after AMCL has answered every scan it has seen at or before
-  `t - backend_delay_s`, and uses no newer sample. It publishes `~/scan_seen`
+  `t - backend_delay_s`, and uses no newer sample. This includes the first scan;
+  with no backend connected, nothing waits. It publishes `~/scan_seen`
   for each scan, for the sim's `scan` chain. `TrackedMountAmcl` then answers
   every scan once on `scan_result_topic` (its pose for that scan, or an empty
   `frame_id`) and runs on sim time alone; see [config/amcl.yaml](#configamclyaml).

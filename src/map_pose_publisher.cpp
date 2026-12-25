@@ -68,10 +68,14 @@ public:
     backend_delay_s_ = declare_parameter("backend_delay_s", 0.0);
     const auto keep = [this](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
         if (msg.header.frame_id != map_frame_) {return;}
+        const auto & p = msg.pose.pose;
+        const auto & q = p.orientation;
+        // Ignored, so the last good sample stays usable until it ages out.
+        if (!std::isfinite(p.position.x) || !std::isfinite(p.position.y) || !std::isfinite(q.x) ||
+          !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {return;}
         const auto & c = msg.pose.covariance;
         const double t = rclcpp::Time(msg.header.stamp).seconds();
         if (!backend_.empty() && t < backend_.back().t) {backend_.clear();}
-        const auto & p = msg.pose.pose;
         backend_.push_back({t, Cov2{{{c[0], c[1]}, {c[6], c[7]}}}, c[35],
           {p.position.x, p.position.y, yaw_of(p.orientation)}});
         while (backend_.size() > 100) {backend_.pop_front();}
@@ -129,11 +133,11 @@ private:
   // Lockstep: every scan the backend should have answered by tick t has been answered.
   bool backend_ready(double t) const
   {
-    if (!scan_sub_ || !answered_ || backend_sub_->get_publisher_count() == 0) {
+    if (!scan_sub_ || backend_sub_->get_publisher_count() == 0) {
       return true;
     }
     for (auto i = seen_.rbegin(); i != seen_.rend(); ++i) {
-      if (*i <= due(t)) {return *i <= *answered_;}
+      if (*i <= due(t)) {return answered_ && *i <= *answered_;}
     }
     return true;
   }
@@ -167,7 +171,9 @@ private:
     const double t = rclcpp::Time(msg.header.stamp).seconds();
     if (last_tick_ && t < *last_tick_) {backend_.clear(); local_.clear(); last_refresh_.reset();}
     if (local_frame_ != msg.header.frame_id) {
-      local_.clear(); backend_.clear(); local_frame_ = msg.header.frame_id;
+      // The first tick changes no frame: keep a backend pose that arrived before it.
+      if (local_frame_) {backend_.clear();}
+      local_.clear(); local_frame_ = msg.header.frame_id;
     }
     const auto & input = msg.pose.pose;
     if (!local_.empty() && local_.back().t == t) {local_.pop_back();}
@@ -195,7 +201,12 @@ private:
     const auto at_backend = backend ? local_at(backend->t) : std::nullopt;
     const auto mo = backend && at_backend ? std::optional<Pose2D>(
       sentry_localization::map_correction(backend->pose, *at_backend)) : std::nullopt;
-    if (!valid_input || !mo || !backend || !sentry_localization::usable_backend_covariance(
+    const auto & p = msg.pose.pose;
+    const auto composed = mo ? std::optional<Pose2D>(sentry_localization::compose(
+        *mo, {p.position.x, p.position.y, yaw_of(p.orientation)})) : std::nullopt;
+    const bool finite_pose = composed && std::isfinite(composed->x) &&
+      std::isfinite(composed->y) && std::isfinite(composed->yaw);
+    if (!valid_input || !finite_pose || !backend || !sentry_localization::usable_backend_covariance(
       backend->cov, backend->yaw_var, backend->t, t, max_backend_age_s_)) {
       RCLCPP_INFO_THROTTLE(get_logger(), *get_clock(), 5000,
         "Global pose unavailable: backend=%d paired_local=%d backend_age=%.3f covariance_valid=%d",
@@ -213,10 +224,8 @@ private:
       pub_->publish(invalid);
       return;
     }
-    const auto & p = msg.pose.pose;
-    const Pose2D pose = sentry_localization::compose(*mo, {p.position.x, p.position.y, yaw_of(p.orientation)});
+    const Pose2D pose = *composed;
     const auto & c = msg.pose.covariance;
-    const Cov2 rot = sentry_localization::rotate_cov_xy(Cov2{{{c[0], c[1]}, {c[6], c[7]}}}, mo->yaw);
     const Cov2 & b = backend->cov;
 
     nav_msgs::msg::Odometry out;
@@ -228,11 +237,11 @@ private:
     out.pose.pose.position.z = p.position.z;
     out.pose.pose.orientation.z = std::sin(pose.yaw / 2.0);
     out.pose.pose.orientation.w = std::cos(pose.yaw / 2.0);
-    out.pose.covariance = c;
-    out.pose.covariance[0] = rot[0][0] + b[0][0];
-    out.pose.covariance[1] = rot[0][1] + b[0][1];
-    out.pose.covariance[6] = rot[0][1] + b[0][1];
-    out.pose.covariance[7] = rot[1][1] + b[1][1];
+    out.pose.covariance = sentry_localization::rotate_pose_cov(c, mo->yaw);
+    out.pose.covariance[0] += b[0][0];
+    out.pose.covariance[1] += b[0][1];
+    out.pose.covariance[6] = out.pose.covariance[1];
+    out.pose.covariance[7] += b[1][1];
     out.pose.covariance[35] = std::max(0.0, c[35] + backend->yaw_var);
     out.twist = msg.twist;
     pub_->publish(out);
@@ -242,7 +251,7 @@ private:
   struct Backend {double t; Cov2 cov; double yaw_var; Pose2D pose;};
   struct Local {double t; Pose2D pose;};
   std::deque<Local> local_;
-  std::string local_frame_;
+  std::optional<std::string> local_frame_;
   std::deque<Backend> backend_;
   std::optional<double> last_tick_;
   double max_backend_age_s_;

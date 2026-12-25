@@ -41,7 +41,11 @@ Pose2D map_correction(const Pose2D & map_root, const Pose2D & nav_root);
 bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
   double backend_t, double pose_t, double max_age_s);
 
-// Rotate a 2x2 xy covariance by yaw: R C R^T.
-Cov2 rotate_cov_xy(const Cov2 & cov_xy, double yaw);
+// Row-major pose covariance (x, y, z, roll, pitch, yaw).
+using Cov6 = std::array<double, 36>;
+
+// Express a pose covariance in a frame rotated by yaw: R C R^T, turning both the
+// position and the rotation axes, so every cross term follows.
+Cov6 rotate_pose_cov(const Cov6 & cov, double yaw);
 
 }  // namespace sentry_localization
