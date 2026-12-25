@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import Odometry
 import pytest
 import rclpy
@@ -26,6 +26,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Header
 from std_srvs.srv import Empty
+from tf2_msgs.msg import TFMessage
 
 
 def test_stamps_freshness_and_missing_transform():
@@ -229,7 +230,7 @@ def stamp(seconds):
 
 
 @contextmanager
-def adapter(lockstep=False):
+def adapter(lockstep=False, **extra):
     """Run map_pose_publisher against this process's publishers."""
     rclpy.init()
     node = rclpy.create_node('map_pose_regression_test')
@@ -251,6 +252,7 @@ def adapter(lockstep=False):
                       scan_seen_topic='/test/scan_seen')
     else:
         params.update(backend_pose_topic=backend_topic)
+    params.update(extra)
     command = [str(executable), '--ros-args']
     for name, value in params.items():
         command += ['-p', f'{name}:={value}']
@@ -307,13 +309,26 @@ def adapter(lockstep=False):
         scans.publish(message)
         wait(lambda: len(seen) > count)
 
+    tf = node.create_publisher(TFMessage, '/tf', 100)
+
+    def mount(seconds, x, y, yaw):
+        message = TransformStamped()
+        message.header.stamp, message.header.frame_id = stamp(seconds), 'root'
+        message.child_frame_id = 'lidar'
+        message.transform.translation.x, message.transform.translation.y = x, y
+        message.transform.rotation.z = math.sin(yaw/2)
+        message.transform.rotation.w = math.cos(yaw/2)
+        tf.publish(TFMessage(transforms=[message]))
+        flush()
+
     try:
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count()
+             and (not extra or tf.get_subscription_count())
              and (not lockstep or scans.get_subscription_count()))
         flush()
         yield SimpleNamespace(
-            outputs=outputs, tick=tick, sample=sample, answer=answer, scan=scan, wait=wait,
+            outputs=outputs, tick=tick, sample=sample, answer=answer, scan=scan, wait=wait, mount=mount,
             disconnect=lambda: node.destroy_publisher(backend))
     finally:
         process.send_signal(signal.SIGINT)
@@ -410,3 +425,29 @@ def test_map_covariance_rotates_the_position_yaw_terms():
         expected = {0: 1., 1: 0., 5: 0., 6: 0., 7: 4., 11: 1.5, 30: 0., 31: 1.5, 35: 1.}
         for index, value in expected.items():
             assert abs(result.pose.covariance[index] - value) < 1e-9, index
+
+
+def lidar_mount(head):
+    """Return root->lidar for the default mount on a head at this yaw."""
+    x, y, yaw = -.105, -.193, .5907
+    c, s = math.cos(head), math.sin(head)
+    return c*x - s*y, s*x + c*y, head + yaw
+
+
+def test_lidar_backend_pose_is_converted_with_the_mount_at_its_stamp():
+    with adapter(backend_frame='lidar') as a:
+        assert_unavailable(a.sample(.9))
+        a.mount(.9, *lidar_mount(0.))
+        # The head turns; the robot stays at (5.25, -3) in map with nav_odom at zero.
+        at_scan = lidar_mount(.8)
+        a.sample(1.)
+        a.answer(1., x=5.25 + at_scan[0], y=-3. + at_scan[1], yaw=at_scan[2])
+        assert_unavailable(a.sample(1.05))  # TF does not reach the pose's stamp yet
+        a.mount(1., *at_scan)
+        a.mount(1.1, *lidar_mount(1.2))  # the latest mount is not the one at the stamp
+        result = a.sample(1.1, x=1.)
+        assert_posed(result, 6.25)
+        assert abs(result.pose.pose.position.y + 3.) < 1e-9
+        assert abs(result.pose.pose.orientation.z) < 1e-9
+        assert abs(result.pose.covariance[0] - .01*(1 + at_scan[1]**2)) < 1e-9
+        assert abs(result.pose.covariance[7] - .01*(1 + at_scan[0]**2)) < 1e-9

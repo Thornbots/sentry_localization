@@ -157,3 +157,25 @@ TEST(MapPoseCore, CorrectionPairsPosesAtTheSameCaptureStamp)
   EXPECT_NEAR(recovered.y, map.y, 1e-9);
   EXPECT_NEAR(recovered.yaw, map.yaw, 1e-9);
 }
+
+TEST(MapPoseCore, TrackedLidarPoseBecomesRootWithItsLeverArmCovariance)
+{
+  const Pose2D root{5.25, -3.0, 0.0};
+  // Default mount on a head turned 0.8 rad.
+  const Pose2D mount = compose({0.0, 0.0, 0.8}, {-0.105, -0.193, 0.5907});
+  const Pose2D lidar = compose(root, mount);
+  const double yaw_var = 0.01;
+  const auto out = sentry_localization::root_from_tracked(
+    {lidar, {{{0.04, 0.0, 0.0}, {0.0, 0.09, 0.0}, {0.0, 0.0, yaw_var}}}}, mount);
+  expect_approx(out.pose.x, root.x);
+  expect_approx(out.pose.y, root.y);
+  expect_approx(out.pose.yaw, 0.0);
+  const double dx = root.x - lidar.x, dy = root.y - lidar.y;
+  expect_approx(out.cov[0][0], 0.04 + yaw_var * dy * dy);
+  expect_approx(out.cov[1][1], 0.09 + yaw_var * dx * dx);
+  expect_approx(out.cov[0][1], -yaw_var * dx * dy);
+  expect_approx(out.cov[1][0], out.cov[0][1]);
+  expect_approx(out.cov[0][2], -yaw_var * dy);
+  expect_approx(out.cov[1][2], yaw_var * dx);
+  expect_approx(out.cov[2][2], yaw_var);
+}

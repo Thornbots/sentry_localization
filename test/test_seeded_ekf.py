@@ -390,6 +390,10 @@ def test_launch_only_saved_localization_gets_team_map_prior_mapping_keeps_zero(m
     for mapping in (loaded_mapping, blank_mapping):
         assert mapping.kwargs['executable'] == 'localization_backend'
         assert mapping.kwargs['arguments'] == ['slam']
+    # The team start is a root pose, which slam_toolbox needs as its lidar base_frame's.
+    assert localization.kwargs['parameters'][1]['start_pose_frame'] == 'root'
+    for mapping in (loaded_mapping, blank_mapping):
+        assert 'start_pose_frame' not in mapping.kwargs['parameters'][1]
     assert loaded_mapping.kwargs['parameters'][1]['map_start_pose'] == [0.0, 0.0, 0.0]
     assert 'map_start_pose' not in blank_mapping.kwargs['parameters'][1]
     assert blank_mapping.kwargs['parameters'][1]['zero_origin_mapping'] is True

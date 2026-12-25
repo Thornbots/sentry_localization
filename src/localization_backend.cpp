@@ -33,8 +33,11 @@
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_components/node_factory_template.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
+#include "sentry_localization/map_pose_core.hpp"
 #include "slam_toolbox/slam_toolbox_async.hpp"
 #include "tf2/exceptions.h"
+#include "tf2/utils.h"
+#include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.h"
 
 // nav2_amcl caches each scan frame's base->laser x/y at its first scan. Our
@@ -239,7 +242,9 @@ private:
 };
 
 // A new mapping session starts at map zero even when nav_odom is field-offset.
-// Saved graphs keep slam_toolbox's existing map_start_pose registration.
+// Saved graphs keep slam_toolbox's existing map_start_pose registration, where the pose
+// is base_frame's (the lidar). `start_pose_frame` says it is that frame's instead: the
+// team start is root's, and the lidar turns with the head, so the first scan converts it.
 class ZeroOriginSlam : public slam_toolbox::AsynchronousSlamToolbox
 {
 public:
@@ -247,6 +252,7 @@ public:
   : slam_toolbox::AsynchronousSlamToolbox(options)
   {
     declare_parameter("zero_origin_mapping", false);
+    start_pose_frame_ = declare_parameter("start_pose_frame", std::string(""));
   }
 
 protected:
@@ -258,11 +264,31 @@ protected:
       reprocessing_transform_ = smapper_->toTfPose(odom_pose).inverse();
       origin_initialized_ = true;
     }
+    if (!start_pose_frame_.empty()) {
+      boost::mutex::scoped_lock lock(pose_mutex_);
+      if (process_near_pose_) {
+        try {
+          const auto mount = tf_->lookupTransform(
+            start_pose_frame_, base_frame_, tf2_ros::fromMsg(scan->header.stamp)).transform;
+          const auto lidar = sentry_localization::compose(
+            {process_near_pose_->GetX(), process_near_pose_->GetY(),
+              process_near_pose_->GetHeading()},
+            {mount.translation.x, mount.translation.y, tf2::getYaw(mount.rotation)});
+          *process_near_pose_ = karto::Pose2(lidar.x, lidar.y, lidar.yaw);
+          start_pose_frame_.clear();  // later requests give base_frame poses
+        } catch (const tf2::TransformException & error) {
+          RCLCPP_WARN(get_logger(), "Start pose waits for a stamped mount: %s", error.what());
+          first_measurement_ = true;  // take the next scan even if the robot is parked
+          return nullptr;
+        }
+      }
+    }
     return slam_toolbox::SlamToolbox::addScan(laser, scan, odom_pose);
   }
 
 private:
   bool origin_initialized_{false};
+  std::string start_pose_frame_;
 };
 
 // Static composition keeps lifecycle services local and libraries loaded until exit.

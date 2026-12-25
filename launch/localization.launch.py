@@ -299,6 +299,9 @@ def generate_launch_description():
         parameters=[{
             'use_sim_time': use_sim_time,
             'backend_pose_topic': backend_pose_topic,
+            # slam_toolbox publishes its base_frame's pose (config/slam.yaml), not root's.
+            'backend_frame': PythonExpression([
+                "'lidar' if '", localization_mode, "' in ('slam', 'mapping') else ''"]),
             'nomotion_update_service': PythonExpression([
                 "'/request_nomotion_update' if '", localization_mode, "' == 'amcl' else ''"]),
         }],
@@ -355,6 +358,9 @@ def generate_launch_description():
                 'map_file_name': LaunchConfiguration('map_file'),
                 'map_start_pose': [0.0, 0.0, 0.0],
             })
+            if not mapping:
+                # seeded_ekf replaces map_start_pose with the team start, a root pose.
+                params['start_pose_frame'] = 'root'
         return Node(
             package='sentry_localization',
             executable='localization_backend' if mapping else 'seeded_ekf',
