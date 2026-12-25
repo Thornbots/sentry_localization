@@ -14,12 +14,15 @@
 
 // Navigation adds the referee team start to zero-origin, field-aligned odometry.
 // Publish that navigation pose as nav_odom; the raw /odom stream stays untouched.
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
 
 #include "dji_serial_bridge/msg/ref_sys_status.hpp"
 #include "sentry_localization/navigation_offset.hpp"
+#include "sentry_localization/scan_anchor.hpp"
 #include "rclcpp/rclcpp.hpp"
 
 class PassthroughOdomPublisher : public rclcpp::Node
@@ -40,6 +43,20 @@ public:
       [this](dji_serial_bridge::msg::RefSysStatus::ConstSharedPtr msg) {
         offset_.observe(msg->robot_id, msg->is_on_blue_team);
       });
+    // Set for rf2o's odometry on the robot: continue the running navigation pose instead of
+    // adding the team start, so neither an rf2o restart nor our own moves it. See ScanAnchor.
+    // The topic has its own name because the launch remaps our output's.
+    if (declare_parameter("continue_navigation", false)) {
+      anchor_sub_ = create_subscription<nav_msgs::msg::Odometry>(
+        "/localization/anchor_odom", 50, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
+          anchor_.add_navigation(*msg);
+        });
+      sub_ = create_subscription<nav_msgs::msg::Odometry>(
+        "/odom", 10, [this](nav_msgs::msg::Odometry::UniquePtr msg, const rclcpp::MessageInfo & info) {
+          anchored_callback(*msg, info);
+        });
+      return;
+    }
     sub_ = create_subscription<nav_msgs::msg::Odometry>(
       "/odom", 10, [this](nav_msgs::msg::Odometry::UniquePtr msg) {
         const auto navigation = offset_.apply(*msg, navigation_frame_);
@@ -54,11 +71,33 @@ public:
   }
 
 private:
+  void anchored_callback(const nav_msgs::msg::Odometry & msg, const rclcpp::MessageInfo & info)
+  {
+    sentry_localization::ScanAnchor::Source source{};
+    const auto & gid = info.get_rmw_message_info().publisher_gid.data;
+    std::copy_n(std::begin(gid), std::min(source.size(), std::size(gid)), source.begin());
+    const auto navigation = anchor_.apply(msg, source, navigation_frame_);
+    if (!navigation) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 15000,
+        "Withholding %s: no %s at its stamp to continue from", sub_->get_topic_name(),
+        anchor_sub_->get_topic_name());
+      return;
+    }
+    if (source != logged_source_) {
+      logged_source_ = source;
+      RCLCPP_INFO(get_logger(), "Continuing navigation with %s offset by (%.3f, %.3f)",
+        sub_->get_topic_name(), anchor_.x(), anchor_.y());
+    }
+    pub_->publish(*navigation);
+  }
+
   sentry_localization::NavigationOffset offset_;
+  sentry_localization::ScanAnchor anchor_;
+  sentry_localization::ScanAnchor::Source logged_source_{};
   std::string navigation_frame_;
   rclcpp::Subscription<dji_serial_bridge::msg::RefSysStatus>::SharedPtr team_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_;
-  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_;
+  rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr sub_, anchor_sub_;
 };
 
 int main(int argc, char ** argv)

@@ -352,7 +352,8 @@ def test_launch_gates_amcl_independently_of_room_navigation(monkeypatch, require
     remappings = scan.kwargs['remappings']
     assert remappings[0][0] == '/odom'
     assert remappings[0][1].args == ('scan_navigation_odom_topic',)
-    assert remappings[1:] == [('/localization/odom', '/localization/scan_odom')]
+    assert remappings[1:] == [('/localization/odom', '/localization/scan_odom'),
+                              ('/localization/anchor_odom', '/localization/odom')]
 
 
 @pytest.mark.parametrize('configs, expected', [

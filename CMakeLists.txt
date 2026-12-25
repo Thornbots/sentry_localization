@@ -112,6 +112,15 @@ if(BUILD_TESTING)
   ament_add_gtest(test_ekf_input test/test_ekf_input.cpp)
   target_include_directories(test_ekf_input PRIVATE include)
   ament_target_dependencies(test_ekf_input nav_msgs)
+  ament_add_gtest(test_scan_anchor test/test_scan_anchor.cpp)
+  target_include_directories(test_scan_anchor PRIVATE include)
+  ament_target_dependencies(test_scan_anchor nav_msgs)
+  ament_add_pytest_test(test_restart_continuity test/test_restart_continuity.py TIMEOUT 120
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
+  ament_add_pytest_test(test_launch_respawn test/test_launch_respawn.py TIMEOUT 180
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
 endif()
 
 ament_package()

@@ -1,0 +1,141 @@
+# Copyright 2026 Thornbots
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software distributed under the License
+# is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and limitations under the License.
+"""Kill real odometry nodes after the robot has moved and check the navigation position."""
+
+import subprocess
+import time
+
+from ament_index_python.packages import get_package_prefix
+from nav_msgs.msg import Odometry
+import pytest
+import rclpy
+from rclpy.duration import Duration
+
+START = (-5.25, -3.0)
+ARGUMENTS = [item for name, value in (
+    ('red_start_x', START[0]), ('red_start_y', START[1]),
+    ('blue_start_x', 5.25), ('blue_start_y', -3.0)) for item in ('-p', f'{name}:={value}')]
+SCAN_NAVIGATION = [
+    'passthrough_odom_publisher', '--ros-args', *ARGUMENTS, '-p', 'continue_navigation:=true',
+    '-r', '__node:=scan_navigation_publisher', '-r', '/odom:=/scan_odom',
+    '-r', '/localization/odom:=/localization/scan_odom',
+    '-r', '/localization/anchor_odom:=/localization/odom']
+
+
+class Robot:
+    """Truth, slipping wheels and an rf2o whose origin is raw odometry when it started."""
+
+    SLIP = 1.15  # raw /odom over-reads this much
+
+    def __init__(self):
+        rclpy.init()
+        self.node = rclpy.create_node('restart_continuity_test')
+        self.processes = {}
+        self.received = {}
+        self.truth = 0.0
+        self.scan_publisher = None
+        self.scan_offset = 0.0
+        for topic in ('/localization/scan_odom', '/localization/odom'):
+            self.node.create_subscription(
+                Odometry, topic, lambda m, t=topic: self.received.setdefault(t, []).append(m), 50)
+        self.raw = self.node.create_publisher(Odometry, '/odom', 10)
+        self.navigation = None
+
+    def start(self, name, command):
+        executable = f"{get_package_prefix('sentry_localization')}/lib/sentry_localization/"
+        self.processes[name] = subprocess.Popen([executable + command[0], *command[1:]])
+
+    def kill(self, name):
+        process = self.processes.pop(name)
+        process.kill()
+        process.wait(timeout=5)
+
+    def restart_rf2o(self):
+        if self.scan_publisher is not None:
+            self.node.destroy_publisher(self.scan_publisher)
+        self.scan_publisher = self.node.create_publisher(Odometry, '/scan_odom', 5)
+        self.scan_offset = self.truth * (self.SLIP - 1.0)
+
+    def message(self, x, y, frame, age=0.0, speed=0.0):
+        out = Odometry()
+        out.header.stamp = (self.node.get_clock().now() - Duration(seconds=age)).to_msg()
+        out.header.frame_id, out.child_frame_id = frame, 'root'
+        out.pose.pose.position.x, out.pose.pose.position.y = x, y
+        out.pose.pose.orientation.w = 1.0
+        out.twist.twist.linear.x = speed
+        for index in (0, 7, 35):
+            out.pose.covariance[index] = out.twist.covariance[index] = 0.0004
+        return out
+
+    def run(self, seconds, speed=0.0, until=None):
+        """Drive along x, publishing at 50 Hz (scans at 12.5 Hz, 90 ms late)."""
+        self.received.clear()
+        period = 0.02
+        end = time.monotonic() + seconds
+        tick = 0
+        while time.monotonic() < end:
+            begun = time.monotonic()
+            for process in self.processes.values():
+                assert process.poll() is None
+            self.truth += speed * period
+            self.raw.publish(self.message(
+                self.truth * self.SLIP, 0.0, 'odom', speed=speed * self.SLIP))
+            if self.navigation is not None:
+                self.navigation.publish(self.message(
+                    START[0] + self.truth, START[1], 'nav_odom', speed=speed))
+            if self.scan_publisher is not None and tick % 4 == 0:
+                self.scan_publisher.publish(self.message(
+                    self.truth - 0.09 * speed + self.scan_offset, 0.0, 'nav_odom', age=0.09))
+            tick += 1
+            while (left := period - (time.monotonic() - begun)) > 0:
+                rclpy.spin_once(self.node, timeout_sec=left)
+            if until and self.received.get(until):
+                return
+
+    def errors(self, topic):
+        """Return each received position's distance from the truth, for a parked robot."""
+        return [((m.pose.pose.position.x - START[0] - self.truth) ** 2 +
+                 (m.pose.pose.position.y - START[1]) ** 2) ** 0.5
+                for m in self.received.get(topic, [])]
+
+    def close(self):
+        for name in list(self.processes):
+            self.kill(name)
+        self.node.destroy_node()
+        rclpy.shutdown()
+
+
+@pytest.fixture
+def robot():
+    robot = Robot()
+    yield robot
+    robot.close()
+
+
+def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
+    scan = '/localization/scan_odom'
+    robot.navigation = robot.node.create_publisher(Odometry, '/localization/odom', 10)
+    robot.restart_rf2o()
+    robot.start('adapter', SCAN_NAVIGATION)
+    robot.run(10.0, until=scan)
+    robot.run(2.0, speed=2.0)
+    robot.run(1.0)
+    assert robot.errors(scan) and robot.errors(scan)[-1] < 0.05
+
+    robot.restart_rf2o()  # about 0.5 m of slip is now in its origin
+    assert robot.scan_offset > 0.4
+    robot.run(2.0)
+    assert robot.errors(scan) and max(robot.errors(scan)) < 0.05
+
+    robot.kill('adapter')
+    robot.run(0.5, speed=2.0)
+    robot.start('adapter', SCAN_NAVIGATION)
+    robot.run(10.0, until=scan)
+    robot.run(1.0)
+    assert robot.errors(scan) and max(robot.errors(scan)) < 0.05
