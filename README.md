@@ -183,7 +183,9 @@ The launch log names each exit (`process has died`).
 
 **Scan offset.** On the robot `scan_navigation_publisher` (`continue_navigation`) places each
 rf2o process by its first scan: the offset is `/localization/odom` at that scan's stamp minus
-rf2o's position. Scan position therefore never jumps when either restarts; the EKF runs on
+rf2o's position. It skips scans over 0.2 s old until then: a starting rf2o sends the scans it
+queued while waiting for TF in one burst, and the EKF would take each as the current position.
+Scan position therefore never jumps when either restarts; the EKF runs on
 wheel velocity in between, and any slip in those seconds stays until AMCL corrects it. While
 `/localization/odom` is missing, a known rf2o keeps its offset and a new one is withheld.
 Simulation keeps the team-start offset.

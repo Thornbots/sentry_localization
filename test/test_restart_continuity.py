@@ -248,3 +248,25 @@ def test_ekf_and_scan_adapter_both_lost_leaves_navigation_unavailable(robot, tmp
     robot.run(6.0)
     assert robot.received.get('/localization/scan_odom') is None
     assert robot.received.get('/localization/odom') is None
+
+
+def test_restarted_rf2o_backlog_does_not_pull_a_moving_robot_back(robot, tmp_path):
+    start_localization(robot, tmp_path)
+    robot.drive(1.0)
+    robot.node.destroy_publisher(robot.scan_publisher)
+    robot.scan_publisher = None
+    robot.raw_offset, robot.SLIP = robot.truth * (robot.SLIP - 1.0), 1.0  # no slip from here
+    robot.run(2.0, speed=2.0)
+    robot.restart_rf2o()
+    deadline = time.monotonic() + 10.0
+    while not robot.scan_publisher.get_subscription_count():
+        assert time.monotonic() < deadline
+        robot.run(0.05, speed=2.0)
+    outputs = []
+    robot.node.create_subscription(Odometry, '/localization/odom', lambda m: outputs.append(
+        robot.error_at_stamp(m)), 50)
+    for age in (0.6, 0.5, 0.4, 0.3):  # what rf2o queued while it waited for TF
+        robot.scan_publisher.publish(robot.message(
+            robot.truth - 2.0 * age + robot.scan_offset, 0.0, 'nav_odom', age=age))
+    robot.run(2.0, speed=2.0)
+    assert outputs and max(outputs) < 0.3  # one scan 0.6 s old is worth 1.2 m
