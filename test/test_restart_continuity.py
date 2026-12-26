@@ -42,6 +42,7 @@ class Robot:
         self.processes = {}
         self.received = {}
         self.truth = 0.0
+        self.history = []  # (ROS seconds, truth)
         self.scan_publisher = None
         self.scan_offset = 0.0
         self.raw_offset = 0.0
@@ -91,6 +92,7 @@ class Robot:
             for process in self.processes.values():
                 assert process.poll() is None
             self.truth += speed * period
+            self.history.append((self.node.get_clock().now().nanoseconds * 1e-9, self.truth))
             self.referee.publish(RefSysStatus(robot_id=7))
             self.raw.publish(self.message(
                 self.truth * self.SLIP + self.raw_offset, 0.0, 'odom', speed=speed * self.SLIP))
@@ -111,6 +113,12 @@ class Robot:
         goal = self.truth + distance
         while self.truth < goal:
             self.run(0.1, speed=speed)
+
+    def error_at_stamp(self, message):
+        """Return a pose's distance from the truth when it was true, so host load is no error."""
+        stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+        truth = min(self.history, key=lambda sample: abs(sample[0] - stamp))[1]
+        return abs(message.pose.pose.position.x - START[0] - truth)
 
     def errors(self, topic):
         """Return each received position's distance from the truth, for a parked robot."""
@@ -221,7 +229,7 @@ def test_ekf_restarted_while_driving_publishes_no_stale_position(robot, tmp_path
         start_ekf(robot, tmp_path)
     outputs = []
     robot.node.create_subscription(Odometry, '/localization/odom', lambda m: outputs.append(
-        (abs(m.pose.pose.position.x - START[0] - robot.truth), m.pose.covariance[0] ** 0.5)), 50)
+        (robot.error_at_stamp(m), m.pose.covariance[0] ** 0.5)), 50)
     robot.run(6.0, speed=2.0)
     assert outputs and max(error for error, _ in outputs) < 0.6
     # Normal lag here is about 0.1 m. Until scan position removes the rest, the pose says it
