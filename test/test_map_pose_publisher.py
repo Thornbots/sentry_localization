@@ -15,13 +15,16 @@ import signal
 import subprocess
 import time
 from types import SimpleNamespace
+import uuid
 
 from ament_index_python.packages import get_package_prefix
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import Odometry
 import pytest
+from rcl_interfaces.srv import GetParameters
 import rclpy
+from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Header
@@ -29,8 +32,54 @@ from std_srvs.srv import Empty
 from tf2_msgs.msg import TFMessage
 
 
+def private_names():
+    """Return a namespace no other test uses, and node arguments that keep the node in it."""
+    base = f'/map_pose_test_{uuid.uuid4().hex}'
+    return base, ['--ros-args', '-r', f'__ns:={base}', '-r', f'/tf:={base}/tf',
+                  '-r', f'/tf_static:={base}/tf_static']
+
+
+class Handshake:
+    """
+    Round trips through the node, in place of guesses about discovery and load.
+
+    Create it after the test's subscriptions and call it once: our own matched counts show
+    only our side, and a volatile message the node publishes before it has found us is lost.
+    Discovery announces one participant's subscriptions in order, so once the client created
+    last gets its reply, the node knows the earlier ones.
+    """
+
+    def __init__(self, node, base, wait):
+        self.wait = wait
+        self.client = node.create_client(
+            GetParameters, f'{base}/map_pose_publisher/get_parameters')
+
+    def __call__(self):
+        self.wait(self.client.service_is_ready)
+        futures = []
+
+        def replied():
+            if not futures or time.monotonic() - futures[-1][0] > .5:
+                futures.append(
+                    (time.monotonic(), self.client.call_async(GetParameters.Request())))
+            return any(future.done() for _, future in futures)
+
+        self.wait(replied)
+
+    def after(self, publisher):
+        """
+        Wait until the node has handled everything published.
+
+        It has the messages once they are acknowledged, and its executor runs waiting
+        subscriptions before services.
+        """
+        assert publisher.wait_for_all_acked(Duration(seconds=10))
+        self()
+
+
 def test_stamps_freshness_and_missing_transform():
     rclpy.init()
+    base, arguments = private_names()
     node = rclpy.create_node('map_pose_contract_test')
     outputs = []
     refreshes = []
@@ -39,18 +88,18 @@ def test_stamps_freshness_and_missing_transform():
         refreshes.append(request)
         return response
 
-    node.create_service(Empty, '/test/nomotion_update', refresh)
-    subscription = node.create_subscription(Odometry, '/test/map_result', outputs.append, 100)
-    odom = node.create_publisher(Odometry, '/test/local_pose', 10)
-    backend = node.create_publisher(PoseWithCovarianceStamped, '/test/backend_pose', 10)
+    node.create_service(Empty, f'{base}/nomotion_update', refresh)
+    subscription = node.create_subscription(Odometry, f'{base}/map_result', outputs.append, 100)
+    odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
+    backend = node.create_publisher(PoseWithCovarianceStamped, f'{base}/backend_pose', 10)
     executable = Path(get_package_prefix('sentry_localization')) / (
         'lib/sentry_localization/map_pose_publisher')
-    process = subprocess.Popen([str(executable), '--ros-args',
-                                '-p', 'input_topic:=/test/local_pose',
-                                '-p', 'output_topic:=/test/map_result',
-                                '-p', 'backend_pose_topic:=/test/backend_pose',
+    process = subprocess.Popen([str(executable), *arguments,
+                                '-p', f'input_topic:={base}/local_pose',
+                                '-p', f'output_topic:={base}/map_result',
+                                '-p', f'backend_pose_topic:={base}/backend_pose',
                                 '-p', 'map_frame:=test_map',
-                                '-p', 'nomotion_update_service:=/test/nomotion_update'])
+                                '-p', f'nomotion_update_service:={base}/nomotion_update'])
 
     def wait(predicate):
         end = time.monotonic() + 10
@@ -59,8 +108,11 @@ def test_stamps_freshness_and_missing_transform():
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def sample(seconds, frame='test_nav'):
@@ -72,7 +124,7 @@ def test_stamps_freshness_and_missing_transform():
         count = len(outputs)
         odom.publish(message)
         wait(lambda: len(outputs) > count)
-        flush()
+        flush(odom)
         assert len(outputs) == count + 1
         result = outputs[-1]
         assert result.header.stamp == message.header.stamp
@@ -82,7 +134,7 @@ def test_stamps_freshness_and_missing_transform():
     try:
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count())
-        flush()
+        handshake()
         # Missing backend still produces an invalid result for the relay handshake.
         assert math.isnan(sample(1.).pose.pose.position.x)
         assert math.isnan(sample(2.).pose.pose.position.x)
@@ -98,7 +150,7 @@ def test_stamps_freshness_and_missing_transform():
         pose.pose.pose.orientation.z, pose.pose.pose.orientation.w = math.sqrt(.5), math.sqrt(.5)
         pose.pose.covariance[0], pose.pose.covariance[7], pose.pose.covariance[35] = .04, .09, .01
         backend.publish(pose)
-        flush()
+        flush(backend)
         # No global TF has been published: derive correction at backend capture time.
         result = sample(2.1)
         assert abs(result.pose.pose.position.x - 1.) < 1e-9
@@ -107,7 +159,7 @@ def test_stamps_freshness_and_missing_transform():
         assert math.isnan(sample(3.).pose.pose.position.x)  # stale backend covariance
         pose.header.stamp = Time(sec=5)
         backend.publish(pose)
-        flush()
+        flush(backend)
         assert math.isnan(sample(4.5).pose.pose.position.x)  # future covariance
         assert math.isnan(sample(.5).pose.pose.position.x)  # clock reset
     finally:
@@ -123,29 +175,30 @@ def test_stamps_freshness_and_missing_transform():
 
 def test_lockstep_backend_results_wait_for_answered_scans():
     rclpy.init()
+    base, arguments = private_names()
     node = rclpy.create_node('map_pose_lockstep_test')
     outputs, seen, refreshes = [], [], []
     node.create_service(
-        Empty, '/test/nomotion_update', lambda req, resp: refreshes.append(req) or resp)
-    subscription = node.create_subscription(Odometry, '/test/map_result', outputs.append, 100)
-    node.create_subscription(Header, '/test/scan_seen', seen.append, 100)
-    odom = node.create_publisher(Odometry, '/test/local_pose', 10)
-    results = node.create_publisher(PoseWithCovarianceStamped, '/test/scan_result', 100)
+        Empty, f'{base}/nomotion_update', lambda req, resp: refreshes.append(req) or resp)
+    subscription = node.create_subscription(Odometry, f'{base}/map_result', outputs.append, 100)
+    node.create_subscription(Header, f'{base}/scan_seen', seen.append, 100)
+    odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
+    results = node.create_publisher(PoseWithCovarianceStamped, f'{base}/scan_result', 100)
     # Lockstep mode reads the scan reliable and transient-local, as the sim latches /scan.
-    scans = node.create_publisher(LaserScan, '/test/scan', QoSProfile(
+    scans = node.create_publisher(LaserScan, f'{base}/scan', QoSProfile(
         depth=10, reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.TRANSIENT_LOCAL))
     executable = Path(get_package_prefix('sentry_localization')) / (
         'lib/sentry_localization/map_pose_publisher')
-    process = subprocess.Popen([str(executable), '--ros-args',
-                                '-p', 'input_topic:=/test/local_pose',
-                                '-p', 'output_topic:=/test/map_result',
+    process = subprocess.Popen([str(executable), *arguments,
+                                '-p', f'input_topic:={base}/local_pose',
+                                '-p', f'output_topic:={base}/map_result',
                                 '-p', 'map_frame:=test_map',
-                                '-p', 'nomotion_update_service:=/test/nomotion_update',
-                                '-p', 'backend_result_topic:=/test/scan_result',
+                                '-p', f'nomotion_update_service:={base}/nomotion_update',
+                                '-p', f'backend_result_topic:={base}/scan_result',
                                 '-p', 'backend_delay_s:=0.05',
-                                '-p', 'scan_topic:=/test/scan',
-                                '-p', 'scan_seen_topic:=/test/scan_seen'])
+                                '-p', f'scan_topic:={base}/scan',
+                                '-p', f'scan_seen_topic:={base}/scan_seen'])
 
     def wait(predicate):
         end = time.monotonic() + 10
@@ -154,8 +207,11 @@ def test_lockstep_backend_results_wait_for_answered_scans():
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def stamp(seconds):
@@ -178,7 +234,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
             message.pose.covariance[0] = message.pose.covariance[7] = .01
             message.pose.covariance[35] = .01
         results.publish(message)
-        flush()
+        flush(results)
 
     def scan(seconds):
         message = LaserScan()
@@ -191,7 +247,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
     try:
         wait(lambda: odom.get_subscription_count() and results.get_subscription_count()
              and scans.get_subscription_count() and subscription.get_publisher_count())
-        flush()
+        handshake()
         result(.9)  # the backend is live: an answer with no pose
         scan(1.)
         tick(1.)
@@ -199,7 +255,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
         wait(lambda: len(outputs) == 2)
         assert all(math.isnan(o.pose.pose.position.x) for o in outputs)
         tick(1.06)
-        flush()
+        flush(odom)
         assert len(outputs) == 2  # waits for the backend's answer to scan 1.0
         result(1., x=3.)
         wait(lambda: len(outputs) == 3)
@@ -233,27 +289,28 @@ def stamp(seconds):
 def adapter(lockstep=False, **extra):
     """Run map_pose_publisher against this process's publishers."""
     rclpy.init()
+    base, arguments = private_names()
     node = rclpy.create_node('map_pose_regression_test')
     outputs, seen = [], []
-    subscription = node.create_subscription(Odometry, '/test/map_result', outputs.append, 100)
-    node.create_subscription(Header, '/test/scan_seen', seen.append, 100)
-    odom = node.create_publisher(Odometry, '/test/local_pose', 10)
-    backend_topic = '/test/scan_result' if lockstep else '/test/backend_pose'
+    subscription = node.create_subscription(Odometry, f'{base}/map_result', outputs.append, 100)
+    node.create_subscription(Header, f'{base}/scan_seen', seen.append, 100)
+    odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
+    backend_topic = f'{base}/scan_result' if lockstep else f'{base}/backend_pose'
     backend = node.create_publisher(PoseWithCovarianceStamped, backend_topic, 100)
-    scans = node.create_publisher(LaserScan, '/test/scan', QoSProfile(
+    scans = node.create_publisher(LaserScan, f'{base}/scan', QoSProfile(
         depth=10, reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.TRANSIENT_LOCAL))
     executable = Path(get_package_prefix('sentry_localization')) / (
         'lib/sentry_localization/map_pose_publisher')
-    params = {'input_topic': '/test/local_pose', 'output_topic': '/test/map_result',
+    params = {'input_topic': f'{base}/local_pose', 'output_topic': f'{base}/map_result',
               'map_frame': 'test_map'}
     if lockstep:
-        params.update(backend_result_topic=backend_topic, scan_topic='/test/scan',
-                      scan_seen_topic='/test/scan_seen')
+        params.update(backend_result_topic=backend_topic, scan_topic=f'{base}/scan',
+                      scan_seen_topic=f'{base}/scan_seen')
     else:
         params.update(backend_pose_topic=backend_topic)
     params.update(extra)
-    command = [str(executable), '--ros-args']
+    command = [str(executable), *arguments]
     for name, value in params.items():
         command += ['-p', f'{name}:={value}']
     process = subprocess.Popen(command)
@@ -265,8 +322,11 @@ def adapter(lockstep=False, **extra):
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def tick(seconds, frame='test_nav', x=0., cov=None):
@@ -278,7 +338,7 @@ def adapter(lockstep=False, **extra):
         for index, value in (cov or {}).items():
             message.pose.covariance[index] = value
         odom.publish(message)
-        flush()
+        flush(odom)
 
     def sample(seconds, **kwargs):
         count = len(outputs)
@@ -300,7 +360,7 @@ def adapter(lockstep=False, **extra):
             message.pose.covariance[0] = message.pose.covariance[7] = var
             message.pose.covariance[35] = var
         backend.publish(message)
-        flush()
+        flush(backend)
 
     def scan(seconds):
         message = LaserScan()
@@ -309,7 +369,7 @@ def adapter(lockstep=False, **extra):
         scans.publish(message)
         wait(lambda: len(seen) > count)
 
-    tf = node.create_publisher(TFMessage, '/tf', 100)
+    tf = node.create_publisher(TFMessage, f'{base}/tf', 100)
 
     def mount(seconds, x, y, yaw):
         message = TransformStamped()
@@ -319,14 +379,14 @@ def adapter(lockstep=False, **extra):
         message.transform.rotation.z = math.sin(yaw/2)
         message.transform.rotation.w = math.cos(yaw/2)
         tf.publish(TFMessage(transforms=[message]))
-        flush()
+        flush(tf)
 
     try:
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count()
              and (not extra or tf.get_subscription_count())
              and (not lockstep or scans.get_subscription_count()))
-        flush()
+        handshake()
         yield SimpleNamespace(
             outputs=outputs, tick=tick, sample=sample, answer=answer, scan=scan, wait=wait, mount=mount,
             disconnect=lambda: node.destroy_publisher(backend))
