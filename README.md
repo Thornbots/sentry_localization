@@ -45,6 +45,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   Both subscribe to the scan reliably and transient-local in this mode, so the
   scan publisher must latch it: a scan one of them dropped under CPU load, or
   one sent before discovery matched it, would hold the simulation forever.
+  `scan_result_topic` is latched for the same reason: AMCL answers the latched
+  scans as soon as it starts, possibly before the adapter has matched it.
   All of it defaults off; the robot keeps the newest arrived sample.
 - `mcb_relay` consumes these absolute field poses with AMCL and saved-map SLAM.
   Blank mapping's local-zero map is not a field reference: mapping and
