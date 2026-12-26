@@ -47,14 +47,22 @@ public:
     while (navigation_.front().t < t - 2'000'000'000) {navigation_.pop_front();}
   }
 
-  // Empty until navigation covers the first scan of this source.
+  // Oldest scan position that may introduce a source. rf2o delivers about 0.1 s after the
+  // sweep starts.
+  static constexpr double kMaxFirstAge = 0.2;
+
+  // Empty until navigation covers a current scan of this source. A starting rf2o queues scans
+  // while it waits for TF, then sends them at once. The EKF takes each as the position now, so
+  // they would pull a moving robot back.
   std::optional<nav_msgs::msg::Odometry> apply(
-    const nav_msgs::msg::Odometry & scan, const Source & source, const std::string & frame)
+    const nav_msgs::msg::Odometry & scan, const Source & source, const std::string & frame,
+    double age_s)
   {
     const auto & p = scan.pose.pose.position;
     if (!std::isfinite(p.x) || !std::isfinite(p.y)) {return std::nullopt;}
     if (!anchored_ || source != source_) {
       anchored_ = false;
+      if (!(age_s <= kMaxFirstAge)) {return std::nullopt;}
       const auto at = navigation_at(nanoseconds(scan));
       if (!at) {return std::nullopt;}
       x_ = at->x - p.x;

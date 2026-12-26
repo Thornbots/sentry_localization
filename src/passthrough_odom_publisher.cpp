@@ -76,10 +76,12 @@ private:
     sentry_localization::ScanAnchor::Source source{};
     const auto & gid = info.get_rmw_message_info().publisher_gid.data;
     std::copy_n(std::begin(gid), std::min(source.size(), std::size(gid)), source.begin());
-    const auto navigation = anchor_.apply(msg, source, navigation_frame_);
+    const double age = (now() - rclcpp::Time(msg.header.stamp)).seconds();
+    const auto navigation = anchor_.apply(msg, source, navigation_frame_, age);
     if (!navigation) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 15000,
-        "Withholding %s: no %s at its stamp to continue from", sub_->get_topic_name(),
+        "Withholding %s (%.2f s old): it needs to be under %.1f s old, with %s at its stamp to "
+        "continue from", sub_->get_topic_name(), age, sentry_localization::ScanAnchor::kMaxFirstAge,
         anchor_sub_->get_topic_name());
       return;
     }
