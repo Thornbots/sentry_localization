@@ -103,8 +103,9 @@ public:
     } else {
       // The backend refreshes itself on scan stamps (refresh_after_s), not on a service call.
       refresh_client_.reset();
+      // Latched: a tick waits for the first answer, which may be sent before discovery matches us.
       backend_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
-        result_topic, rclcpp::QoS(100).reliable(),
+        result_topic, rclcpp::QoS(100).reliable().transient_local(),
         [this, keep](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) {
           keep(*msg);
           const double t = rclcpp::Time(msg->header.stamp).seconds();

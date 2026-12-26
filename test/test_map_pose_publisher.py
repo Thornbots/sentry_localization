@@ -31,6 +31,10 @@ from std_msgs.msg import Header
 from std_srvs.srv import Empty
 from tf2_msgs.msg import TFMessage
 
+# Lockstep mode latches scans and answers: either may precede discovery.
+LATCHED = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
+                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+
 
 def private_names():
     """Return a namespace no other test uses, and node arguments that keep the node in it."""
@@ -183,7 +187,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
     subscription = node.create_subscription(Odometry, f'{base}/map_result', outputs.append, 100)
     node.create_subscription(Header, f'{base}/scan_seen', seen.append, 100)
     odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
-    results = node.create_publisher(PoseWithCovarianceStamped, f'{base}/scan_result', 100)
+    results = node.create_publisher(PoseWithCovarianceStamped, f'{base}/scan_result', LATCHED)
     # Lockstep mode reads the scan reliable and transient-local, as the sim latches /scan.
     scans = node.create_publisher(LaserScan, f'{base}/scan', QoSProfile(
         depth=10, reliability=ReliabilityPolicy.RELIABLE,
@@ -296,7 +300,8 @@ def adapter(lockstep=False, **extra):
     node.create_subscription(Header, f'{base}/scan_seen', seen.append, 100)
     odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
     backend_topic = f'{base}/scan_result' if lockstep else f'{base}/backend_pose'
-    backend = node.create_publisher(PoseWithCovarianceStamped, backend_topic, 100)
+    backend = node.create_publisher(
+        PoseWithCovarianceStamped, backend_topic, LATCHED if lockstep else 100)
     scans = node.create_publisher(LaserScan, f'{base}/scan', QoSProfile(
         depth=10, reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -511,3 +516,94 @@ def test_lidar_backend_pose_is_converted_with_the_mount_at_its_stamp():
         assert abs(result.pose.pose.orientation.z) < 1e-9
         assert abs(result.pose.covariance[0] - .01*(1 + at_scan[1]**2)) < 1e-9
         assert abs(result.pose.covariance[7] - .01*(1 + at_scan[0]**2)) < 1e-9
+
+
+def run_node(name, *arguments, ros_args, **params):
+    executable = Path(get_package_prefix('sentry_localization')) / 'lib/sentry_localization' / name
+    command = [str(executable), *arguments, *ros_args]
+    for key, value in params.items():
+        command += ['-p', f'{key}:={value}']
+    return subprocess.Popen(command)
+
+
+def stop(process):
+    process.send_signal(signal.SIGINT)
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def spin_until(node, process, predicate, seconds=10):
+    end = time.monotonic() + seconds
+    while not predicate():
+        assert process.poll() is None
+        assert time.monotonic() < end
+        rclpy.spin_once(node, timeout_sec=.01)
+
+
+def test_lockstep_answer_sent_before_the_adapter_matched_is_not_lost():
+    """Physics is held for this tick, so no later scan would bring another answer."""
+    rclpy.init()
+    base, ros_args = private_names()
+    node = rclpy.create_node('map_pose_late_match_test')
+    outputs, process = [], None
+    try:
+        node.create_subscription(Odometry, f'{base}/map_result', outputs.append, 100)
+        odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
+        scans = node.create_publisher(LaserScan, f'{base}/scan', LATCHED)
+        results = node.create_publisher(PoseWithCovarianceStamped, f'{base}/scan_result', LATCHED)
+        scan = LaserScan()
+        scan.header.stamp, scan.header.frame_id = stamp(1.), 'lidar'
+        scans.publish(scan)
+        answer = PoseWithCovarianceStamped()  # no pose, like AMCL before start_at_s
+        answer.header.stamp = stamp(1.)
+        results.publish(answer)
+        process = run_node(
+            'map_pose_publisher', ros_args=ros_args, input_topic=f'{base}/local_pose',
+            output_topic=f'{base}/map_result', map_frame='test_map', scan_topic=f'{base}/scan',
+            scan_seen_topic=f'{base}/scan_seen', backend_result_topic=f'{base}/scan_result')
+        spin_until(node, process, lambda: odom.get_subscription_count()
+                   and results.get_subscription_count() and scans.get_subscription_count())
+        # A tick before the latched scan is handled has nothing to wait for: it proves nothing.
+        Handshake(node, base, lambda done: spin_until(node, process, done)).after(scans)
+        tick = Odometry()
+        tick.header.stamp, tick.header.frame_id = stamp(1.1), 'test_nav'
+        tick.pose.pose.orientation.w = 1.
+        odom.publish(tick)
+        spin_until(node, process, lambda: outputs)
+        assert outputs[0].header.stamp == tick.header.stamp
+        assert_unavailable(outputs[0])
+    finally:
+        if process:
+            stop(process)
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_amcl_latches_its_scan_answers():
+    """An answer AMCL sent before its reader existed still arrives."""
+    rclpy.init()
+    base, ros_args = private_names()
+    node = rclpy.create_node('amcl_latched_answer_test')
+    scans = node.create_publisher(LaserScan, f'{base}/scan', LATCHED)
+    scan = LaserScan()
+    scan.header.stamp, scan.header.frame_id = stamp(1.), 'lidar'
+    scans.publish(scan)
+    process = run_node('localization_backend', 'amcl', ros_args=ros_args, scan_topic=f'{base}/scan',
+                       scan_result_topic=f'{base}/amcl_result', node_names='[map_server, amcl]')
+    try:
+        spin_until(node, process, scans.get_subscription_count)
+        end = time.monotonic() + 1.
+        spin_until(node, process, lambda: time.monotonic() >= end)
+        answers = []
+        node.create_subscription(
+            PoseWithCovarianceStamped, f'{base}/amcl_result', answers.append, LATCHED)
+        spin_until(node, process, lambda: answers)
+        assert answers[0].header.stamp == scan.header.stamp
+        assert not answers[0].header.frame_id  # inactive: answered, with no pose
+    finally:
+        stop(process)
+        node.destroy_node()
+        rclpy.shutdown()
