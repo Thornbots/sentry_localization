@@ -85,13 +85,15 @@ class Robot:
         if not keep:
             self.received.clear()
         period = 0.02
+        last = time.monotonic() - period
         end = time.monotonic() + seconds
         tick = 0
         while time.monotonic() < end:
             begun = time.monotonic()
             for process in self.processes.values():
                 assert process.poll() is None
-            self.truth += speed * period
+            self.truth += speed * (begun - last)  # as the EKF integrates it, late ticks too
+            last = begun
             self.history.append((self.node.get_clock().now().nanoseconds * 1e-9, self.truth))
             self.referee.publish(RefSysStatus(robot_id=7))
             self.raw.publish(self.message(
