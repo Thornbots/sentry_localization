@@ -164,6 +164,33 @@ Nodes (C++, `src/`): `ekf_input_publisher`, `passthrough_odom_publisher`, `map_p
 `/localization/map_odom` with its held navigation estimate; mapping/none use
 team-start `/localization/odom`.
 
+## Node failures
+
+On the robot, `localization.launch.py` restarts a dead node in place after 2 s, at most 100
+times, then leaves it dead: the policy of [thornbots_pkg](../thornbots_pkg/README.md)'s
+`auto.launch.py`. Simulation (`use_sim_time`) restarts nothing, so a crash fails a run.
+The launch log names each exit (`process has died`).
+
+| Node | On exit | Why |
+| --- | --- | --- |
+| `ekf_input_publisher` | restarted | Stateless. Meanwhile the EKF coasts on its last velocity and scan position |
+| `rf2o_laser_odometry` | restarted | It starts at raw `/odom`, without the slip corrections it had made. `scan_navigation_publisher` sees a new publisher and takes a new offset, below |
+| `scan_navigation_publisher` | restarted | It takes its offset from the running navigation pose, not from the team start |
+| `passthrough_odom_publisher` (`use_rf2o:=false`) | restarted | Raw odometry plus team start gives the same position again, but only within 0.3 m of raw zero. Elsewhere it logs [`NAVIGATION UNAVAILABLE`](#initial-field-position) and publishes nothing |
+| `map_pose_publisher` | restarted | It publishes invalid poses until the backend's next sample |
+| EKF | ends the launch | |
+| AMCL, `slam_toolbox` | left dead | A new one would start from the team start, or from a blank map. `/localization/map_odom` turns invalid within 1 s, so no more fixes reach the MCB |
+| `map_autosaver` | left dead | Not needed to drive. Saves stop, so end the mapping run |
+
+**Scan offset.** On the robot `scan_navigation_publisher` (`continue_navigation`) places each
+rf2o process by its first scan: the offset is `/localization/odom` at that scan's stamp minus
+rf2o's position. It skips scans over 0.2 s old until then: a starting rf2o sends the scans it
+queued while waiting for TF in one burst, and the EKF would take each as the current position.
+Scan position therefore never jumps when either restarts; the EKF runs on
+wheel velocity in between, and any slip in those seconds stays until AMCL corrects it. While
+`/localization/odom` is missing, a known rf2o keeps its offset and a new one is withheld.
+Simulation keeps the team-start offset.
+
 ## Testing
 
 The drift and jerk suite is `ros2 launch sim localization_tests.launch.py`;
@@ -176,7 +203,9 @@ flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
-`test_autosave` periodic-save suite (interrupted and failed saves), and the
+`test_autosave` periodic-save suite (interrupted and failed saves), the
+[restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables)
+and `test_restart_continuity` (real nodes killed after moving), and the
 standalone [field-map tests](#saved-map).
 
 ## Notes
@@ -608,7 +637,8 @@ reboot the MCB at the team start.
 
 `use_rf2o:=false` waits for team and a near-zero raw position before publishing
 the same field offset through passthrough, and reports a displaced start alike. With rf2o enabled, its raw-zero
-`/scan_odom` is offset into `/localization/scan_odom` before EKF fusion, so scan
+`/scan_odom` is offset into `/localization/scan_odom` before EKF fusion ([by the running
+navigation pose](#node-failures) on the robot, by the team start in simulation), so scan
 position cannot pull navigation back to zero. Input stamps, twist and covariance
 are preserved; `/odom` and rf2o's raw motion priors are unchanged.
 

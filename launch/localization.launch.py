@@ -164,6 +164,12 @@ def generate_launch_description():
         'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SYSTEM_DEFAULT',
     }
 
+    # Restart a dead node in place, with thornbots_pkg's auto.launch.py policy. Only nodes
+    # that rebuild their state without moving the published pose; README.md, "Node
+    # failures", covers each one. Robot only (wall clock), so a crash fails a sim run.
+    hardware = PythonExpression(["'", use_sim_time, "'.lower() != 'true'"])
+    respawn = {'respawn': hardware, 'respawn_delay': 2.0, 'respawn_max_retries': 100}
+
     # UDP-only FastDDS profile (config/fastdds_no_shm.xml): SharedMemTransport
     # init was seen hanging at node startup when /dev/shm held stale
     # fastrtps_* segments from SIGKILLed runs. Same fix as thornbots_pkg's
@@ -181,6 +187,7 @@ def generate_launch_description():
                      'explicit_team': ParameterValue(
                          LaunchConfiguration('seed_explicit_team'), value_type=str)}],
         additional_env=no_shm_env,
+        **respawn,
     )
 
     scan_navigation_node = Node(
@@ -191,9 +198,13 @@ def generate_launch_description():
                      'require_team': ParameterValue(
                          LaunchConfiguration('seed_require_team'), value_type=bool),
                      'explicit_team': ParameterValue(
-                         LaunchConfiguration('seed_explicit_team'), value_type=str)}],
+                         LaunchConfiguration('seed_explicit_team'), value_type=str),
+                     # A restarted rf2o begins at raw /odom, without its slip corrections.
+                     'continue_navigation': ParameterValue(hardware, value_type=bool)}],
         remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
-                    ('/localization/odom', '/localization/scan_odom')],
+                    ('/localization/odom', '/localization/scan_odom'),
+                    ('/localization/anchor_odom', '/localization/odom')],
+        **respawn,
     )
 
     ekf_input_node = Node(
@@ -205,6 +216,7 @@ def generate_launch_description():
         parameters=[{'use_sim_time': use_sim_time,
                      'navigation_frame': LaunchConfiguration('odom_frame')}],
         additional_env=no_shm_env,
+        **respawn,
     )
 
     def make_ekf(context):
@@ -286,6 +298,7 @@ def generate_launch_description():
                 ["float('", LaunchConfiguration('rf2o_extrinsic_lookahead_s'), "' or 0.0)"]),
                 value_type=float),
         }],
+        **respawn,
     )
 
     # map->root for mcb_relay; covariance adds the backend's own pose
@@ -305,6 +318,7 @@ def generate_launch_description():
             'nomotion_update_service': PythonExpression([
                 "'/request_nomotion_update' if '", localization_mode, "' == 'amcl' else ''"]),
         }],
+        **respawn,
     )
 
     map_autosaver_node = Node(
