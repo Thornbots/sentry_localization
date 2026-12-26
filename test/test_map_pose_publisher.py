@@ -24,6 +24,7 @@ from nav_msgs.msg import Odometry
 import pytest
 from rcl_interfaces.srv import GetParameters
 import rclpy
+from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Header
@@ -38,24 +39,42 @@ def private_names():
                   '-r', f'/tf_static:={base}/tf_static']
 
 
-def wait_until_heard(node, base, wait):
+class Handshake:
     """
-    Wait until the node's publishers have found our subscriptions; call after creating those.
+    Round trips through the node, in place of guesses about discovery and load.
 
-    Our own matched counts show only our side, and a volatile message the node publishes
-    before it has found us is lost. Discovery announces one participant's subscriptions in
-    order, so once a client created last gets its reply, the node knows the earlier ones.
+    Create it after the test's subscriptions and call it once: our own matched counts show
+    only our side, and a volatile message the node publishes before it has found us is lost.
+    Discovery announces one participant's subscriptions in order, so once the client created
+    last gets its reply, the node knows the earlier ones.
     """
-    client = node.create_client(GetParameters, f'{base}/map_pose_publisher/get_parameters')
-    wait(client.service_is_ready)
-    futures = []
 
-    def replied():
-        if not futures or time.monotonic() - futures[-1][0] > .5:
-            futures.append((time.monotonic(), client.call_async(GetParameters.Request())))
-        return any(future.done() for _, future in futures)
+    def __init__(self, node, base, wait):
+        self.wait = wait
+        self.client = node.create_client(
+            GetParameters, f'{base}/map_pose_publisher/get_parameters')
 
-    wait(replied)
+    def __call__(self):
+        self.wait(self.client.service_is_ready)
+        futures = []
+
+        def replied():
+            if not futures or time.monotonic() - futures[-1][0] > .5:
+                futures.append(
+                    (time.monotonic(), self.client.call_async(GetParameters.Request())))
+            return any(future.done() for _, future in futures)
+
+        self.wait(replied)
+
+    def after(self, publisher):
+        """
+        Wait until the node has handled everything published.
+
+        It has the messages once they are acknowledged, and its executor runs waiting
+        subscriptions before services.
+        """
+        assert publisher.wait_for_all_acked(Duration(seconds=10))
+        self()
 
 
 def test_stamps_freshness_and_missing_transform():
@@ -89,8 +108,11 @@ def test_stamps_freshness_and_missing_transform():
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def sample(seconds, frame='test_nav'):
@@ -102,7 +124,7 @@ def test_stamps_freshness_and_missing_transform():
         count = len(outputs)
         odom.publish(message)
         wait(lambda: len(outputs) > count)
-        flush()
+        flush(odom)
         assert len(outputs) == count + 1
         result = outputs[-1]
         assert result.header.stamp == message.header.stamp
@@ -112,7 +134,7 @@ def test_stamps_freshness_and_missing_transform():
     try:
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count())
-        wait_until_heard(node, base, wait)
+        handshake()
         # Missing backend still produces an invalid result for the relay handshake.
         assert math.isnan(sample(1.).pose.pose.position.x)
         assert math.isnan(sample(2.).pose.pose.position.x)
@@ -128,7 +150,7 @@ def test_stamps_freshness_and_missing_transform():
         pose.pose.pose.orientation.z, pose.pose.pose.orientation.w = math.sqrt(.5), math.sqrt(.5)
         pose.pose.covariance[0], pose.pose.covariance[7], pose.pose.covariance[35] = .04, .09, .01
         backend.publish(pose)
-        flush()
+        flush(backend)
         # No global TF has been published: derive correction at backend capture time.
         result = sample(2.1)
         assert abs(result.pose.pose.position.x - 1.) < 1e-9
@@ -137,7 +159,7 @@ def test_stamps_freshness_and_missing_transform():
         assert math.isnan(sample(3.).pose.pose.position.x)  # stale backend covariance
         pose.header.stamp = Time(sec=5)
         backend.publish(pose)
-        flush()
+        flush(backend)
         assert math.isnan(sample(4.5).pose.pose.position.x)  # future covariance
         assert math.isnan(sample(.5).pose.pose.position.x)  # clock reset
     finally:
@@ -185,8 +207,11 @@ def test_lockstep_backend_results_wait_for_answered_scans():
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def stamp(seconds):
@@ -209,7 +234,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
             message.pose.covariance[0] = message.pose.covariance[7] = .01
             message.pose.covariance[35] = .01
         results.publish(message)
-        flush()
+        flush(results)
 
     def scan(seconds):
         message = LaserScan()
@@ -222,7 +247,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
     try:
         wait(lambda: odom.get_subscription_count() and results.get_subscription_count()
              and scans.get_subscription_count() and subscription.get_publisher_count())
-        wait_until_heard(node, base, wait)
+        handshake()
         result(.9)  # the backend is live: an answer with no pose
         scan(1.)
         tick(1.)
@@ -230,7 +255,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
         wait(lambda: len(outputs) == 2)
         assert all(math.isnan(o.pose.pose.position.x) for o in outputs)
         tick(1.06)
-        flush()
+        flush(odom)
         assert len(outputs) == 2  # waits for the backend's answer to scan 1.0
         result(1., x=3.)
         wait(lambda: len(outputs) == 3)
@@ -297,8 +322,11 @@ def adapter(lockstep=False, **extra):
             assert time.monotonic() < end
             rclpy.spin_once(node, timeout_sec=.01)
 
-    def flush():
-        end = time.monotonic() + .15
+    handshake = Handshake(node, base, wait)
+
+    def flush(publisher):
+        handshake.after(publisher)
+        end = time.monotonic() + .15  # and time for an output that should not come
         wait(lambda: time.monotonic() >= end)
 
     def tick(seconds, frame='test_nav', x=0., cov=None):
@@ -310,7 +338,7 @@ def adapter(lockstep=False, **extra):
         for index, value in (cov or {}).items():
             message.pose.covariance[index] = value
         odom.publish(message)
-        flush()
+        flush(odom)
 
     def sample(seconds, **kwargs):
         count = len(outputs)
@@ -332,7 +360,7 @@ def adapter(lockstep=False, **extra):
             message.pose.covariance[0] = message.pose.covariance[7] = var
             message.pose.covariance[35] = var
         backend.publish(message)
-        flush()
+        flush(backend)
 
     def scan(seconds):
         message = LaserScan()
@@ -351,14 +379,14 @@ def adapter(lockstep=False, **extra):
         message.transform.rotation.z = math.sin(yaw/2)
         message.transform.rotation.w = math.cos(yaw/2)
         tf.publish(TFMessage(transforms=[message]))
-        flush()
+        flush(tf)
 
     try:
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count()
              and (not extra or tf.get_subscription_count())
              and (not lockstep or scans.get_subscription_count()))
-        wait_until_heard(node, base, wait)
+        handshake()
         yield SimpleNamespace(
             outputs=outputs, tick=tick, sample=sample, answer=answer, scan=scan, wait=wait, mount=mount,
             disconnect=lambda: node.destroy_publisher(backend))
