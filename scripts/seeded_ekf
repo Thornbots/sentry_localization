@@ -20,6 +20,9 @@ import time
 WAIT_SECONDS = 15.0
 MAX_AGE_SECONDS = 0.5
 MAX_START_METRES = 0.3
+# x/y variance of the position handed to a restarted EKF (m^2). It lags a moving robot until
+# the next scan position, so this is above mcb_relay's limit (0.35 m std-dev) until then.
+RESTART_VARIANCE = 0.25
 
 
 def initial_state(message, now_ns):
@@ -34,13 +37,15 @@ def initial_state(message, now_ns):
     return [float(position.x), float(position.y)] + [0.0] * 13
 
 
-def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_only=False, *, starts):
+def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_only=False, *, starts,
+                  resident=False):
     """
     Wait on ROS time freshness with a monotonic wall-time deadline.
 
     Fresh raw odometry too far from zero cannot be placed on the field, so it never seeds.
     It lifts the deadline instead: exiting would stop the whole robot, CV included, and a
     restart cannot move raw zero. Navigation stays unavailable, with an error every 15 s.
+    A resident gate (robot) treats missing odometry the same way: it reports and keeps waiting.
     """
     import rclpy
     from nav_msgs.msg import Odometry
@@ -111,6 +116,10 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
             if (require_team and team is None) or displaced_error_at is not None:
                 deadline = time.monotonic() + WAIT_SECONDS
             remaining = deadline - time.monotonic()
+            if remaining <= 0 and resident:
+                node.get_logger().error(f'NAVIGATION UNAVAILABLE: no {requirement} for 15 s')
+                deadline = time.monotonic() + WAIT_SECONDS
+                continue
             if remaining <= 0:
                 raise TimeoutError(f'No {requirement} within 15 s; EKF was not started')
             rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
@@ -129,9 +138,98 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
         rclpy.try_shutdown()
 
 
-def run_supervised(command):
+def resume_navigation(child, stopping, use_sim_time):
+    """
+    Give a restarted EKF the current position, then let it publish.
+
+    Wheel slip makes raw /odom useless after the robot has moved, even near zero. The scan
+    adapter kept its field offset while the EKF was dead, so /localization/scan_odom still
+    continues the old navigation pose. The EKF starts disabled, so it publishes nothing until
+    it has acknowledged that position. Its inputs can connect seconds later, so every scan
+    refreshes the position until the EKF is seen publishing. No scan position, no navigation.
+    """
+    import rclpy
+    from nav_msgs.msg import Odometry
+    from rclpy.parameter import Parameter
+    from rclpy.signals import SignalHandlerOptions
+    from robot_localization.srv import SetPose
+    from std_srvs.srv import Empty
+
+    rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+    node = rclpy.create_node('ekf_restart_gate', parameter_overrides=[
+        Parameter('use_sim_time', value=use_sim_time)])
+    set_pose = node.create_client(SetPose, '/set_pose')
+    enable = node.create_client(Empty, '/enable')
+    velocity = request = None
+    enabled = publishing = False
+    requested_at = 0.0
+
+    def receive_velocity(message):
+        nonlocal velocity
+        velocity = message
+
+    def receive_scan(message):
+        nonlocal request, requested_at
+        now = node.get_clock().now()
+        position = initial_state(message, now.nanoseconds)
+        if (request is not None or position is None or velocity is None
+                or initial_state(velocity, now.nanoseconds) is None
+                or not set_pose.service_is_ready()):
+            return
+        stamp = message.header.stamp
+        age = now.nanoseconds * 1e-9 - stamp.sec - stamp.nanosec * 1e-9
+        call = SetPose.Request()
+        call.pose.header.stamp = now.to_msg()
+        call.pose.header.frame_id = message.header.frame_id
+        call.pose.pose.pose.position.x = position[0] + age * velocity.twist.twist.linear.x
+        call.pose.pose.pose.position.y = position[1] + age * velocity.twist.twist.linear.y
+        call.pose.pose.pose.orientation.w = 1.0  # root never turns
+        call.pose.pose.covariance[0] = call.pose.pose.covariance[7] = RESTART_VARIANCE
+        for index in (14, 21, 28, 35):
+            call.pose.pose.covariance[index] = 1e-6
+        request = set_pose.call_async(call)
+        requested_at = time.monotonic()
+
+    def receive_output(message):
+        nonlocal publishing
+        publishing = enabled  # an earlier one is the old EKF exiting
+
+    node.create_subscription(Odometry, '/localization/ekf_input', receive_velocity, 10)
+    node.create_subscription(Odometry, '/localization/scan_odom', receive_scan, 10)
+    node.create_subscription(Odometry, '/localization/odom', receive_output, 10)
+    node.get_logger().warning('EKF restarted: continuing from /localization/scan_odom')
+    deadline = time.monotonic() + WAIT_SECONDS
+    enabling = False
+    try:
+        while child.poll() is None and not stopping:
+            rclpy.spin_once(node, timeout_sec=0.1)
+            if enabled and publishing:
+                node.get_logger().info('Navigation continues after the EKF restart')
+                return
+            if request is not None and request.done():
+                enabled = enabled or enabling
+                enabling = not enabled
+                request = enable.call_async(Empty.Request()) if enabling else None
+                requested_at = time.monotonic()
+            elif request is not None and time.monotonic() - requested_at > 1.0:
+                request = None  # unanswered, for example by the old EKF as it exited
+                enabling = False
+            if time.monotonic() >= deadline:
+                deadline = time.monotonic() + WAIT_SECONDS
+                node.get_logger().error(
+                    'NAVIGATION UNAVAILABLE: the EKF restarted and no /localization/scan_odom '
+                    'continues the old position. The rest of the stack keeps running. Restart '
+                    'the stack with the robot at the team start and the MCB rebooted there')
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+def run_supervised(command, while_starting=None):
     """
     Run the EKF or backend as a child and forward stop signals to it.
+
+    while_starting(child, stopping) runs once signals are forwarded.
 
     robot_localization's ekf_node, if stopped while it still logs "Waiting for
     clock to start...", leaves that loop and creates a publisher on the shut-down
@@ -161,6 +259,8 @@ def run_supervised(command):
 
     signal.signal(signal.SIGINT, forward)
     signal.signal(signal.SIGTERM, forward)
+    if while_starting is not None:
+        while_starting(child, stopping)
     code = child.wait()
     if stopping and code == -signal.SIGABRT:
         print('seeded_ekf: the child aborted while being stopped before its clock started '
@@ -183,6 +283,9 @@ def main(argv=None):
                         help='Simulation epoch zero: the team and its start are known, so '
                         'start now from that start instead of waiting for referee and /odom '
                         'data, whose arrival would set the process start time. EKF only.')
+    parser.add_argument('--run-directory', default='',
+                        help='Robot only: directory launch makes for this run. Records that the '
+                        'EKF was seeded, so a respawned one never seeds from raw /odom again.')
     for team in ('red', 'blue'):
         for axis in ('x', 'y'):
             parser.add_argument(f'--{team}-start-{axis}', type=float, required=True)
@@ -204,14 +307,19 @@ def main(argv=None):
             command = [executable, *ros_arguments]
         if options.known_team != 'none' and options.backend:
             parser.error('--known-team is for the EKF; the map backend waits for the referee')
-        if options.known_team != 'none':
+        seeded = os.path.join(options.run_directory, 'ekf_seeded') if options.run_directory else ''
+        restarted = bool(seeded) and not options.backend and os.path.exists(seeded)
+        if restarted:
+            seed = [0.0] * 15  # replaced before anything is published
+        elif options.known_team != 'none':
             seed = list(starts[options.known_team == 'blue']) + [0.0] * 13
         elif options.backend:
             seed = wait_for_seed(options.seed_use_sim_time == 'true', require_team=True,
                                  team_only=True, starts=starts)
         else:
             seed = wait_for_seed(options.seed_use_sim_time == 'true',
-                                 options.require_team, options.team, starts=starts)
+                                 options.require_team, options.team, starts=starts,
+                                 resident=bool(seeded))
         if seed is None:
             print('seeded_ekf: stopped before the EKF started', file=sys.stderr)
             return 0
@@ -225,6 +333,13 @@ def main(argv=None):
             command.extend(['-p', 'map_start_pose:=' + json.dumps([seed[0], seed[1], 0.0])])
         else:
             command.extend(['-p', 'initial_state:=' + json.dumps(seed)])
+            if restarted:
+                command.extend(['-p', 'disabled_at_startup:=true'])
+                return run_supervised(command, lambda child, stopping: resume_navigation(
+                    child, stopping, options.seed_use_sim_time == 'true'))
+            if seeded:
+                with open(seeded, 'w'):
+                    pass
         return run_supervised(command)
     except (TimeoutError, RuntimeError, OSError) as error:
         print(f'seeded_ekf: {error}', file=sys.stderr)

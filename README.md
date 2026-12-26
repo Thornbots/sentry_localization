@@ -178,7 +178,7 @@ The launch log names each exit (`process has died`).
 | `scan_navigation_publisher` | restarted | It takes its offset from the running navigation pose, not from the team start |
 | `passthrough_odom_publisher` (`use_rf2o:=false`) | restarted | Raw odometry plus team start gives the same position again, but only within 0.3 m of raw zero. Elsewhere it logs [`NAVIGATION UNAVAILABLE`](#initial-field-position) and publishes nothing |
 | `map_pose_publisher` | restarted | It publishes invalid poses until the backend's next sample |
-| EKF | ends the launch | |
+| EKF (`ekf_filter_node`) | restarted | It continues from scan position, never from raw odometry, below |
 | AMCL, `slam_toolbox` | left dead | A new one would start from the team start, or from a blank map. `/localization/map_odom` turns invalid within 1 s, so no more fixes reach the MCB |
 | `map_autosaver` | left dead | Not needed to drive. Saves stop, so end the mapping run |
 
@@ -190,6 +190,17 @@ Scan position therefore never jumps when either restarts; the EKF runs on
 wheel velocity in between, and any slip in those seconds stays until AMCL corrects it. While
 `/localization/odom` is missing, a known rf2o keeps its offset and a new one is withheld.
 Simulation keeps the team-start offset.
+
+**EKF restart.** Only the first EKF of a launch seeds from raw `/odom`. After driving, wheel
+slip makes raw odometry wrong even when it reads zero, so `seeded_ekf` records the first seed in
+a directory made per launch, and a later process starts its filter disabled. It takes the
+position from `/localization/scan_odom`, which kept its offset, hands it to the filter with a
+0.5 m std-dev and only then enables it. Each scan refreshes that position until the EKF is seen
+publishing, since its inputs can connect seconds after it starts. Until the next scan position `mcb_relay` ignores
+these poses. If scan position was lost too, nothing can place the robot: no
+`/localization/odom`, and `NAVIGATION UNAVAILABLE: the EKF restarted` every 15 s until the
+stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.
+In simulation an EKF exit still ends the launch.
 
 ## Testing
 
@@ -619,9 +630,9 @@ waits for the first nonzero `robot_id` on `/dji_serial_bridge/ref_sys`, then
 fresh raw `/odom` captured after assignment and within 0.3 m of raw zero.
 It initializes EKF with raw x/y plus team start, and all other state entries
 zero. Raw stamps must be nonzero, finite in x/y, no more than 0.5 s old and
-not in the future. Waiting for referee has no deadline; after assignment,
-missing usable odometry fails closed after 15 wall seconds, which ends the
-launch. No EKF runs with a guessed team. The first valid team is held for that run; restart bringup
+not in the future. Waiting for referee has no deadline. After assignment, missing usable
+odometry logs `NAVIGATION UNAVAILABLE` every 15 s on the robot and keeps waiting; in
+simulation it ends the launch after 15 wall seconds. No EKF runs with a guessed team. The first valid team is held for that run; restart bringup
 to change teams.
 
 Raw odometry is zeroed only when the MCB boots, so it is displaced when just the
