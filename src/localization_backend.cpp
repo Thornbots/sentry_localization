@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -49,6 +50,9 @@
 // with it: the pose AMCL published for that scan, or an empty frame_id for none.
 // `refresh_after_s` replaces the nomotion service with a scan-keyed refresh, and
 // `start_at_s` starts the filter from `start_pose` at that scan with `pf_seed`.
+//
+// Robot only (`resume`): this process replaces one that died, so the team start is wrong.
+// The first scan starts the filter from the last good map->nav_odom, or nothing does.
 class TrackedMountAmcl : public nav2_amcl::AmclNode
 {
 public:
@@ -63,6 +67,10 @@ public:
     pf_seed_ = declare_parameter("pf_seed", 1);
     // tf2 interpolates a sample at the query 1 ulp off once a newer one arrives; wait for one.
     tf_lookahead_s_ = declare_parameter("tf_lookahead_s", 0.0);
+    resume_ = declare_parameter("resume", false);
+    resume_correction_ = declare_parameter("resume_correction", std::vector<double>{});
+    resume_covariance_ = declare_parameter("resume_covariance", std::vector<double>{});
+    resume_stamp_ns_ = declare_parameter("resume_stamp_ns", int64_t{0});
     if (start_at_s_ > 0.0 && (start_pose_.size() != 3 || start_cov_.size() != 3)) {
       throw std::invalid_argument("start_at_s needs start_pose and start_cov as [x, y, yaw]");
     }
@@ -171,6 +179,7 @@ private:
         refreshed_ = stamp;
       }
     }
+    if (resume_ && !initial_pose_is_known_ && !resume(stamp)) {return;}
     const auto before = last_published_pose_.header.stamp;
     process(scan);
     const auto & after = last_published_pose_.header.stamp;
@@ -196,6 +205,53 @@ private:
       RCLCPP_ERROR(get_logger(), "AMCL started late, at scan %.3f s (start_at_s %.3f)",
         stamp.seconds(), start_at_s_);
     }
+  }
+
+  // Start from the last good correction and the navigation pose at this scan, so neither
+  // the time this process took to start nor driving meanwhile matters.
+  bool resume(const rclcpp::Time & stamp)
+  {
+    const double age = (stamp.nanoseconds() - resume_stamp_ns_) * 1e-9;
+    if (resume_correction_.size() != 3 || resume_covariance_.size() != 9 || age < 0.0 ||
+      age > sentry_localization::kResumeMaxAge)
+    {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 15000,
+        "MAP LOCALIZATION UNAVAILABLE: AMCL restarted without a map pose from the last %.0f s, "
+        "so it cannot tell where the robot is. The MCB keeps its last correction. Set the pose "
+        "on /initialpose, or restart the stack with the robot at the team start and the MCB "
+        "rebooted there", sentry_localization::kResumeMaxAge);
+      return false;
+    }
+    if (!pf_ || !map_) {return false;}
+    geometry_msgs::msg::TransformStamped nav;
+    try {
+      nav = tf_buffer_->lookupTransform(odom_frame_id_, base_frame_id_, tf2_ros::fromMsg(stamp));
+    } catch (const tf2::TransformException & error) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "Resuming waits for navigation: %s",
+        error.what());
+      return false;
+    }
+    const auto & c = resume_covariance_;
+    const auto start = sentry_localization::resume_pose(
+      {{resume_correction_[0], resume_correction_[1], resume_correction_[2]},
+        {{{c[0], c[1], c[2]}, {c[3], c[4], c[5]}, {c[6], c[7], c[8]}}}},
+      {nav.transform.translation.x, nav.transform.translation.y,
+        tf2::getYaw(nav.transform.rotation)}, age);
+    pf_vector_t mean = pf_vector_zero();
+    pf_matrix_t cov = pf_matrix_zero();
+    mean.v[0] = start.pose.x;
+    mean.v[1] = start.pose.y;
+    mean.v[2] = start.pose.yaw;
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {cov.m[i][j] = start.cov[i][j];}
+    }
+    pf_init(pf_, mean, cov);
+    pf_init_ = false;
+    initial_pose_is_known_ = true;
+    RCLCPP_WARN(get_logger(), "AMCL restarted: resuming at (%.3f, %.3f), std-dev %.2f m, from a "
+      "map pose %.1f s old", mean.v[0], mean.v[1],
+      std::sqrt(std::max(cov.m[0][0], cov.m[1][1])), age);
+    return true;
   }
 
   void process(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
@@ -233,6 +289,9 @@ private:
 
   double refresh_after_s_{0.0}, start_at_s_{0.0}, tf_lookahead_s_{0.0};
   std::vector<double> start_pose_, start_cov_;
+  bool resume_{false};
+  std::vector<double> resume_correction_, resume_covariance_;
+  int64_t resume_stamp_ns_{0};
   int64_t pf_seed_{1};
   bool started_{false};
   std::optional<rclcpp::Time> refreshed_;

@@ -179,7 +179,8 @@ The launch log names each exit (`process has died`).
 | `passthrough_odom_publisher` (`use_rf2o:=false`) | restarted | Raw odometry plus team start gives the same position again, but only within 0.3 m of raw zero. Elsewhere it logs [`NAVIGATION UNAVAILABLE`](#initial-field-position) and publishes nothing |
 | `map_pose_publisher` | restarted | It publishes invalid poses until the backend's next sample |
 | EKF (`ekf_filter_node`) | restarted | It continues from scan position, never from raw odometry, below |
-| AMCL, `slam_toolbox` | left dead | A new one would start from the team start, or from a blank map. `/localization/map_odom` turns invalid within 1 s, so no more fixes reach the MCB |
+| AMCL (`localization_container`) | restarted with `use_rf2o:=true`, else left dead | It resumes from its last good correction, never from the team start, below |
+| `slam_toolbox` | left dead | A new one would start from the team start, or from a blank map. `/localization/map_odom` turns invalid within 1 s, so no more fixes reach the MCB |
 | `map_autosaver` | left dead | Not needed to drive. Saves stop, so end the mapping run |
 
 **Scan offset.** On the robot `scan_navigation_publisher` (`continue_navigation`) places each
@@ -202,6 +203,14 @@ these poses. If scan position was lost too, nothing can place the robot: no
 stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.
 In simulation an EKF exit still ends the launch.
 
+**AMCL restart.** `map_pose_publisher` retains the newest good `map->nav_odom` with its
+covariance on `/localization/map_correction`. A restarted AMCL applies it to `nav_odom->root` at its
+first scan, so driving meanwhile does not matter, and adds 0.05 m of std-dev per second of age
+for navigation drift. It refuses one older than 10 s. Then, or with none, it starts no
+filter and publishes no pose: `MAP LOCALIZATION UNAVAILABLE` every 15 s, and `mcb_relay` sends no
+corrections. Set the pose on `/initialpose`, or restart the stack at the team start with the
+MCB rebooted there. Passthrough odometry carries wheel slip, so AMCL does not resume on it.
+
 ## Testing
 
 The drift and jerk suite is `ros2 launch sim localization_tests.launch.py`;
@@ -216,7 +225,7 @@ seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
 `test_autosave` periodic-save suite (interrupted and failed saves), the
 [restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables)
-and `test_restart_continuity` (real nodes killed after moving), and the
+and `test_restart_continuity` and `test_amcl_resume` (real nodes killed after moving), and the
 standalone [field-map tests](#saved-map).
 
 ## Notes
@@ -680,7 +689,8 @@ The stock apt package ignores them, so the simulation checks for the fork; the r
 AMCL **always waits for actual REF_SYS**, including in a no-referee room
 workflow. Its process, map server and lifecycle manager do not start before
 the first valid team; startup then sets the team-start prior at root yaw zero.
-There is no default team or global-localization fallback. Saved-map `slam`
+There is no default team or global-localization fallback. A respawned AMCL
+[resumes](#node-failures) instead of using the team start again. Saved-map `slam`
 localization uses the same gate and team-start `map_start_pose`. Mapping bypasses
 that field prior: a blank map starts at map `(0, 0, 0)` using the inverse first
 navigation pose as SLAM Toolbox's reprocessing transform; loading a graph for

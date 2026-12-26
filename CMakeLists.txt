@@ -118,6 +118,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_restart_continuity test/test_restart_continuity.py TIMEOUT 120
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ENV "PYTEST_ADDOPTS=-p no:anyio")
+  ament_add_pytest_test(test_amcl_resume test/test_amcl_resume.py TIMEOUT 180
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
   ament_add_pytest_test(test_launch_respawn test/test_launch_respawn.py TIMEOUT 180
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ENV "PYTEST_ADDOPTS=-p no:anyio")

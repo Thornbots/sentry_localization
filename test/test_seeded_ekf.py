@@ -531,3 +531,18 @@ def test_robot_gate_outlasts_missing_odometry(monkeypatch, tmp_path):
                                    '--run-directory', str(tmp_path)]) == 0
     assert len(runs) == 1
     assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
+
+
+def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_path):
+    fake_ros(monkeypatch, [ASSIGNED])
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
+    commands = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda command: commands.append(command) or 0)
+    monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
+                              '--run-directory', str(tmp_path)]
+    assert gate.main(arguments) == 0
+    assert gate.main(arguments) == 0
+    assert f'initial_pose.x:={STARTS[0][0]}' in commands[0]
+    assert commands[1][-2:] == ['-p', 'resume:=true']
+    assert not any('initial_pose' in item for item in commands[1])

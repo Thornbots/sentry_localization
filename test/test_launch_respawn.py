@@ -24,8 +24,7 @@ EXECUTABLES = {
     'sentry_localization/seeded_ekf'}
 # Node names, as launch passes them.
 RESPAWNED = {'rf2o_laser_odometry', 'scan_navigation_publisher', 'ekf_input_publisher',
-             'map_pose_publisher', 'ekf_filter_node'}
-LEFT_DEAD = {'localization_container'}
+             'map_pose_publisher', 'ekf_filter_node', 'localization_container'}
 
 
 class Stack:
@@ -97,13 +96,12 @@ def start(tmp_path):
 
 def test_killed_nodes_restart_without_ending_the_launch(start):
     stack = start()
-    stack.wait(RESPAWNED | LEFT_DEAD, 1)
-    for name in RESPAWNED | LEFT_DEAD:
+    stack.wait(RESPAWNED, 1)
+    for name in RESPAWNED:
         stack.kill(name)
     stack.wait(RESPAWNED, 2)
     time.sleep(1)
     assert stack.process.poll() is None
-    assert {name: len(stack.starts(name)) for name in LEFT_DEAD} == dict.fromkeys(LEFT_DEAD, 1)
 
     # A stop during the respawn delay ends the launch and starts nothing.
     stack.kill('map_pose_publisher')
@@ -113,11 +111,14 @@ def test_killed_nodes_restart_without_ending_the_launch(start):
     assert {len(stack.starts(name)) for name in RESPAWNED} == {2}
 
 
-def test_passthrough_restarts(start):
+def test_passthrough_restarts_but_amcl_does_not_resume_on_it(start):
     stack = start('use_rf2o:=false')
-    stack.wait(['passthrough_odom_publisher'], 1)
+    stack.wait(['passthrough_odom_publisher', 'localization_container'], 1)
     stack.kill('passthrough_odom_publisher')
+    stack.kill('localization_container')
     stack.wait(['passthrough_odom_publisher'], 2)
+    time.sleep(1)
+    assert len(stack.starts('localization_container')) == 1
 
 
 @pytest.mark.parametrize('mode', ['slam', 'mapping'])
@@ -131,7 +132,7 @@ def test_slam_is_left_dead(start, mode):
     assert len(stack.starts('slam_container')) == 1
 
 
-@pytest.mark.parametrize('name', sorted((RESPAWNED | LEFT_DEAD) - {'ekf_filter_node'}))
+@pytest.mark.parametrize('name', sorted(RESPAWNED - {'ekf_filter_node'}))
 def test_simulation_leaves_a_crashed_node_dead(start, name):
     stack = start('use_sim_time:=true')
     stack.wait([name], 1)

@@ -75,6 +75,13 @@ public:
     }
     map_frame_ = get_parameter("map_frame").as_string();
     pub_ = create_publisher<nav_msgs::msg::Odometry>(get_parameter("output_topic").as_string(), 10);
+    // Retained map->nav_odom of the newest backend sample used, for a restarted AMCL to resume
+    // from. It lives here because it must outlive the AMCL process.
+    const auto correction_topic = declare_parameter("correction_topic", std::string(""));
+    if (!correction_topic.empty()) {
+      correction_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
+        correction_topic, rclcpp::QoS(1).reliable().transient_local());
+    }
     // Lockstep simulation only (backend_result_topic): the backend answers every scan
     // (empty frame_id: no pose). A tick waits until every scan up to backend_delay_s
     // before it is answered and uses only those, so its compute time picks no tick.
@@ -272,6 +279,9 @@ private:
       pub_->publish(invalid);
       return;
     }
+    if (correction_pub_ && backend->t != correction_t_) {
+      publish_correction(*backend, *at_backend);
+    }
     const Pose2D pose = *composed;
     const auto & c = msg.pose.covariance;
     const Cov2 & b = backend->cov;
@@ -295,7 +305,32 @@ private:
     pub_->publish(out);
   }
 
+  // Its covariance is nav_odom's in map, so the robot's distance from that origin is in it.
+  void publish_correction(const Backend & b, const Pose2D & nav_root)
+  {
+    const auto nav = sentry_localization::root_from_tracked(
+      {b.pose, {{{b.cov[0][0], b.cov[0][1], 0.0}, {b.cov[1][0], b.cov[1][1], 0.0},
+        {0.0, 0.0, b.yaw_var}}}}, nav_root);
+    geometry_msgs::msg::PoseWithCovarianceStamped out;
+    out.header.stamp = b.stamp;
+    out.header.frame_id = map_frame_;
+    out.pose.pose.position.x = nav.pose.x;
+    out.pose.pose.position.y = nav.pose.y;
+    out.pose.pose.orientation.z = std::sin(nav.pose.yaw / 2.0);
+    out.pose.pose.orientation.w = std::cos(nav.pose.yaw / 2.0);
+    constexpr int axis[] = {0, 1, 5};
+    for (int i = 0; i < 3; ++i) {
+      for (int j = 0; j < 3; ++j) {
+        out.pose.covariance[6 * axis[i] + axis[j]] = nav.cov[i][j];
+      }
+    }
+    correction_pub_->publish(out);
+    correction_t_ = b.t;
+  }
+
   std::string map_frame_, base_frame_, backend_frame_;
+  rclcpp::Publisher<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr correction_pub_;
+  double correction_t_{-1.0};
   std::unique_ptr<tf2_ros::Buffer> tf_;
   std::unique_ptr<tf2_ros::TransformListener> tf_listener_;
   struct Local {double t; Pose2D pose;};

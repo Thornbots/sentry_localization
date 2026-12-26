@@ -53,6 +53,19 @@ PoseCov root_from_tracked(const PoseCov & map_tracked, const Pose2D & root_track
   return out;
 }
 
+PoseCov resume_pose(const PoseCov & map_nav, const Pose2D & nav_root, double age_s)
+{
+  const double c = std::cos(nav_root.yaw), s = std::sin(nav_root.yaw);
+  const Pose2D root_nav{-c * nav_root.x - s * nav_root.y, s * nav_root.x - c * nav_root.y,
+    -nav_root.yaw};
+  auto out = root_from_tracked(map_nav, root_nav);
+  const double drift = kResumeDriftRate * age_s;
+  out.cov[0][0] += drift * drift;
+  out.cov[1][1] += drift * drift;
+  out.cov[2][2] += 1e-4;  // the filter needs some yaw spread
+  return out;
+}
+
 bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
   double backend_t, double pose_t, double max_age_s)
 {
