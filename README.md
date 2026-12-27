@@ -497,7 +497,7 @@ fused. Two settings go together:
   stamp and replays the wheel samples since. Without it the old position corrects the
   current state and drags it back.
 - `scan_pose_time_offset_s` moves the position's stamp from the start of the sweep,
-  where the driver stamps it, to when the pose was true: mid-sweep, 0.044 s for the
+  where the driver is assumed to stamp it, to when the pose was true: mid-sweep, 0.044 s for the
   robot's 88 ms sweep. rf2o matched on synthetic swept scans fits truth best 43-51 ms after the
   stamp, for either spin direction. It is 0 under `use_sim_time`, since sim captures all rays
   at once.
@@ -506,9 +506,13 @@ Neither is safe alone. Real `ekf_node`, exact inputs, 4 m/s cruise, pose true mi
 (2026-12-25): -0.093 m with neither, +0.176 m with replay alone, -0.085 m with
 the offset alone, +0.001 m with both. An offset wrong by `d` seconds leaves
 `speed * d` metres of error. `test_late_scan_position` fails without either, with and without
-`continue_navigation`. The driver's stamp is not yet checked against the sweep on the robot
-([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)). 0.044 s assumes
-the driver's current stamp: re-measure if the driver's stamp is changed to acquisition time.
+`continue_navigation`.
+
+The driver's stamp is not yet checked against the sweep on the robot
+([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)). Calculated from
+the SDK, not measured: today's `now()` stamp falls 16-23 ms into the sweep, which would make the
+right offset 0.021-0.028 s. Re-measure whenever the driver's stamp mode changes
+([sllidar_ros2#24](https://github.com/Thornbots/sllidar_ros2/pull/24)).
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`
 multiplies the pose process covariance by the squared norm of the estimated
