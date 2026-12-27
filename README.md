@@ -193,8 +193,9 @@ wheel velocity in between, and any slip in those seconds stays until AMCL correc
 Simulation keeps the team-start offset.
 
 **EKF restart.** Only the first EKF of a launch seeds from raw `/odom`. After driving, wheel
-slip makes raw odometry wrong even when it reads zero, so `seeded_ekf` records the first seed in
-a directory made per launch, and a later process starts its filter disabled. It takes the
+slip makes raw odometry wrong even when it reads zero, so once the EKF publishes, `seeded_ekf`
+records it in a directory made per launch, and a later process starts its filter disabled. An EKF
+that dies before publishing held no position, so its successor seeds like the first. It takes the
 position from `/localization/scan_odom`, which kept its offset, hands it to the filter with a
 0.5 m std-dev and only then enables it. Each scan refreshes that position until the EKF is seen
 publishing, since its inputs can connect seconds after it starts. Until the next scan position `mcb_relay` ignores
@@ -203,7 +204,8 @@ these poses. If scan position was lost too, nothing can place the robot: no
 stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.
 In simulation an EKF exit still ends the launch.
 
-**AMCL restart.** `map_pose_publisher` retains the newest good `map->nav_odom` with its
+**AMCL restart.** An AMCL that died before publishing `/amcl_pose` starts again from the team
+start. After that, `map_pose_publisher` retains the newest good `map->nav_odom` with its
 covariance on `/localization/map_correction`. A restarted AMCL applies it to `nav_odom->root` at its
 first scan, so driving meanwhile does not matter, and adds 0.05 m of std-dev per second of age
 for navigation drift. It refuses one older than 10 s. Then, or with none, it starts no
