@@ -812,3 +812,30 @@ pole, which the map lacks. A tilted chassis can put the Side lower bar or the
 0.41 m tier tops into real scans; this map does not model that. The
 [sim AMCL suite](../sim/README.md#localization-drift-suite) is the runtime check
 on this map; hardware needs the physical field.
+
+## Planning maps
+
+`map/planning_red` and `map/planning_blue` are for path planning only
+([thornbots_nav](../nav_pkg/README.md#nav2-planner)); AMCL never loads them. `clean_map`
+cannot plan: it is a slice at lidar height, so it shows the Central High Ground, the
+lower Side High Ground tier, the bucket and the Scoring Areas as free floor.
+
+`tools/planning_map.py` reads the same collision meshes as sim and projects everything
+between 0.03 m and 0.55 m onto the floor. That covers the 0.52 m robot, so both Limbo
+Bars are closed and the high grounds are blocked with their ramps. A cell is occupied if
+any geometry enters it, so gaps are never wider than the mesh. Floor that cannot be
+reached from the seed is occupied too; there is no unknown space.
+
+[`map/planning_map.yaml`](map/planning_map.yaml) lists everything added by hand: the
+bucket, both Scoring Areas and the opponent's Resupply Zone, which is why there is one
+map per team. The dimensions are nominal; the rules allow the field to differ by 10%.
+
+Regenerate after a change to sim's field or to that file:
+
+```bash
+python3 tools/planning_map.py ../sim/world/ARCC_S2_3v3.sdf map
+python3 -m pytest test/test_planning_map.py
+```
+
+`test_planning_map` compares the saved maps with sim's mesh whenever a `sim` checkout
+is beside this one, as in the workspace and in CI, or `FIELD_MAP_WORLD` names a world.
