@@ -22,6 +22,7 @@ See README.md for the backend table, frame contract and map loading.
 """
 import atexit
 import os
+import shutil
 import tempfile
 
 from ament_index_python.packages import get_package_share_directory
@@ -164,6 +165,18 @@ def generate_launch_description():
         'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SYSTEM_DEFAULT',
     }
 
+    # Restart a dead node in place, with thornbots_pkg's auto.launch.py policy. Only nodes
+    # that rebuild their state without moving the published pose; README.md, "Node
+    # failures", covers each one. Robot only (wall clock), so a crash fails a sim run.
+    hardware = PythonExpression(["'", use_sim_time, "'.lower() != 'true'"])
+    respawn = {'respawn': hardware, 'respawn_delay': 2.0, 'respawn_max_retries': 100}
+
+    # Tells a respawned seeded_ekf that this launch already ran one. Empty in simulation.
+    run_directory = tempfile.mkdtemp(prefix='sentry_localization_')
+    atexit.register(shutil.rmtree, run_directory, ignore_errors=True)
+    run_argument = ['--run-directory=', PythonExpression(
+        ["'' if '", use_sim_time, f"'.lower() == 'true' else '{run_directory}'"])]
+
     # UDP-only FastDDS profile (config/fastdds_no_shm.xml): SharedMemTransport
     # init was seen hanging at node startup when /dev/shm held stale
     # fastrtps_* segments from SIGKILLed runs. Same fix as thornbots_pkg's
@@ -181,6 +194,7 @@ def generate_launch_description():
                      'explicit_team': ParameterValue(
                          LaunchConfiguration('seed_explicit_team'), value_type=str)}],
         additional_env=no_shm_env,
+        **respawn,
     )
 
     scan_navigation_node = Node(
@@ -196,9 +210,13 @@ def generate_launch_description():
                      'stamp_offset_s': ParameterValue(PythonExpression(
                          ["float('", LaunchConfiguration('scan_pose_time_offset_s'),
                           "' or ('0.0' if '", use_sim_time, "'.lower() == 'true' else '0.044'))"]),
-                         value_type=float)}],
+                         value_type=float),
+                     # A restarted rf2o begins at raw /odom, without its slip corrections.
+                     'continue_navigation': ParameterValue(hardware, value_type=bool)}],
         remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
-                    ('/localization/odom', '/localization/scan_odom')],
+                    ('/localization/odom', '/localization/scan_odom'),
+                    ('/localization/anchor_odom', '/localization/odom')],
+        **respawn,
     )
 
     ekf_input_node = Node(
@@ -210,10 +228,11 @@ def generate_launch_description():
         parameters=[{'use_sim_time': use_sim_time,
                      'navigation_frame': LaunchConfiguration('odom_frame')}],
         additional_env=no_shm_env,
+        **respawn,
     )
 
     def make_ekf(context):
-        arguments = [*start_arguments, '--seed-use-sim-time', use_sim_time,
+        arguments = [*start_arguments, '--seed-use-sim-time', use_sim_time, run_argument,
                      '--known-team', context.launch_configurations.get('seed_known_team', 'none')]
         if context.launch_configurations['seed_require_team'].lower() == 'true':
             arguments.append('--require-team')
@@ -255,8 +274,10 @@ def generate_launch_description():
                 },
                 *override_files,
             ],
+            **respawn,
         )
-
+        if context.launch_configurations.get('use_sim_time', '').lower() != 'true':
+            return [node]
         shutdown = RegisterEventHandler(OnProcessExit(
             target_action=node,
             on_exit=[EmitEvent(event=Shutdown(reason='EKF process exited'))]))
@@ -291,6 +312,7 @@ def generate_launch_description():
                 ["float('", LaunchConfiguration('rf2o_extrinsic_lookahead_s'), "' or 0.0)"]),
                 value_type=float),
         }],
+        **respawn,
     )
 
     # map->root for mcb_relay; covariance adds the backend's own pose
@@ -304,9 +326,16 @@ def generate_launch_description():
         parameters=[{
             'use_sim_time': use_sim_time,
             'backend_pose_topic': backend_pose_topic,
+            # slam_toolbox publishes its base_frame's pose (config/slam.yaml), not root's.
+            'backend_frame': PythonExpression([
+                "'lidar' if '", localization_mode, "' in ('slam', 'mapping') else ''"]),
             'nomotion_update_service': PythonExpression([
                 "'/request_nomotion_update' if '", localization_mode, "' == 'amcl' else ''"]),
+            'correction_topic': PythonExpression([
+                "'/localization/map_correction' if '", localization_mode, "' == 'amcl' and '",
+                use_sim_time, "'.lower() != 'true' else ''"]),
         }],
+        **respawn,
     )
 
     map_autosaver_node = Node(
@@ -330,9 +359,13 @@ def generate_launch_description():
     amcl_container = Node(
         package='sentry_localization', executable='seeded_ekf',
         name='localization_container',
-        arguments=[*start_arguments, '--seed-use-sim-time', use_sim_time, '--backend', 'amcl'],
+        arguments=[*start_arguments, '--seed-use-sim-time', use_sim_time, run_argument,
+                   '--backend', 'amcl'],
         output='screen',
         condition=IfCondition(amcl_selected),
+        # It resumes from map_correction, which is only worth much while the EKF limits drift.
+        **{**respawn, 'respawn': PythonExpression([
+            "'", use_sim_time, "'.lower() != 'true' and ", ekf_selected])},
         parameters=[amcl_params_file, {
             'use_sim_time': use_sim_time,
             'yaml_filename': map_yaml_file,
@@ -360,6 +393,9 @@ def generate_launch_description():
                 'map_file_name': LaunchConfiguration('map_file'),
                 'map_start_pose': [0.0, 0.0, 0.0],
             })
+            if not mapping:
+                # seeded_ekf replaces map_start_pose with the team start, a root pose.
+                params['start_pose_frame'] = 'root'
         return Node(
             package='sentry_localization',
             executable='localization_backend' if mapping else 'seeded_ekf',

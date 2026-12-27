@@ -16,7 +16,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   and deviations are owned by [thornbots_pkg](../thornbots_pkg/README.md#pose_translator).
 - Out: `/localization/map_odom` under `slam`/`mapping`/`amcl`, one result for
   every `/localization/odom` input. A correction is derived from the backend's
-  `map->root` pose and interpolated local `nav_odom->root` at the **same backend
+  `map->root` pose (for slam_toolbox, its `map->lidar` pose converted with the
+  `root->lidar` TF at the pose stamp) and interpolated local `nav_odom->root` at the **same backend
   capture stamp**, then composed with the input pose. No global TF lookup or
   latest-TF fallback is used: AMCL future-dates TF by its transform tolerance.
   Results retain the input capture stamp and child-frame twist. The pose covariance is the local one rotated into `map`,
@@ -44,6 +45,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   Both subscribe to the scan reliably and transient-local in this mode, so the
   scan publisher must latch it: a scan one of them dropped under CPU load, or
   one sent before discovery matched it, would hold the simulation forever.
+  `scan_result_topic` is latched for the same reason: AMCL answers the latched
+  scans as soon as it starts, possibly before the adapter has matched it.
   All of it defaults off; the robot keeps the newest arrived sample.
 - `mcb_relay` consumes these absolute field poses with AMCL and saved-map SLAM.
   Blank mapping's local-zero map is not a field reference: mapping and
@@ -101,7 +104,11 @@ Other args:
   nav2's map_saver would) into `map_save_dir` (`/workspaces/isaac_ros-dev/maps`,
   the bind-mounted workspace) `/<boot time>/`, every `map_save_period_s`
   (30 s). Not slam_toolbox's `save_map`: its `map_saver_cli` process must
-  find `/map` within 2 s, and on the sentry mostly didn't. Load one back
+  find `/map` within 2 s, and on the sentry mostly didn't. A power cut during a save
+  leaves the previous pose graph loadable: each graph is serialized into its own
+  hidden `.graph-<n>/`, synced, then published as a pair by renaming the `graph` link that
+  `map.posegraph` and `map.data` point through. Copy the whole directory, or use a copy
+  that follows links, so the graph comes with them. Load one back
   with `load_map:=true map_file:=<dir>/map`. Saved-map startup currently
   uses the actual referee team's start for `slam` localization. Mapping with a
   saved graph keeps `map_start_pose: [0, 0, 0]`; blank mapping cancels the first
@@ -157,6 +164,53 @@ Nodes (C++, `src/`): `ekf_input_publisher`, `passthrough_odom_publisher`, `map_p
 `/localization/map_odom` with its held navigation estimate; mapping/none use
 team-start `/localization/odom`.
 
+## Node failures
+
+On the robot, `localization.launch.py` restarts a dead node in place after 2 s, at most 100
+times, then leaves it dead: the policy of [thornbots_pkg](../thornbots_pkg/README.md)'s
+`auto.launch.py`. Simulation (`use_sim_time`) restarts nothing, so a crash fails a run.
+The launch log names each exit (`process has died`).
+
+| Node | On exit | Why |
+| --- | --- | --- |
+| `ekf_input_publisher` | restarted | Stateless. Meanwhile the EKF coasts on its last velocity and scan position |
+| `rf2o_laser_odometry` | restarted | It starts at raw `/odom`, without the slip corrections it had made. `scan_navigation_publisher` sees a new publisher and takes a new offset, below |
+| `scan_navigation_publisher` | restarted | It takes its offset from the running navigation pose, not from the team start |
+| `passthrough_odom_publisher` (`use_rf2o:=false`) | restarted | Raw odometry plus team start gives the same position again, but only within 0.3 m of raw zero. Elsewhere it logs [`NAVIGATION UNAVAILABLE`](#initial-field-position) and publishes nothing |
+| `map_pose_publisher` | restarted | It publishes invalid poses until the backend's next sample |
+| EKF (`ekf_filter_node`) | restarted | It continues from scan position, never from raw odometry, below |
+| AMCL (`localization_container`) | restarted with `use_rf2o:=true`, else left dead | It resumes from its last good correction, never from the team start, below |
+| `slam_toolbox` | left dead | A new one would start from the team start, or from a blank map. `/localization/map_odom` turns invalid within 1 s, so no more fixes reach the MCB |
+| `map_autosaver` | left dead | Not needed to drive. Saves stop, so end the mapping run |
+
+**Scan offset.** On the robot `scan_navigation_publisher` (`continue_navigation`) places each
+rf2o process by its first scan: the offset is `/localization/odom` at that scan's
+[restamped](#notes) time minus rf2o's position. It skips scans over 0.2 s old until then: a starting rf2o sends the scans it
+queued while waiting for TF in one burst, and none of those may set the offset.
+Scan position therefore never jumps when either restarts; the EKF runs on
+wheel velocity in between, and any slip in those seconds stays until AMCL corrects it. While
+`/localization/odom` is missing, a known rf2o keeps its offset and a new one is withheld.
+Simulation keeps the team-start offset.
+
+**EKF restart.** Only the first EKF of a launch seeds from raw `/odom`. After driving, wheel
+slip makes raw odometry wrong even when it reads zero, so `seeded_ekf` records the first seed in
+a directory made per launch, and a later process starts its filter disabled. It takes the
+position from `/localization/scan_odom`, which kept its offset, hands it to the filter with a
+0.5 m std-dev and only then enables it. Each scan refreshes that position until the EKF is seen
+publishing, since its inputs can connect seconds after it starts. Until the next scan position `mcb_relay` ignores
+these poses. If scan position was lost too, nothing can place the robot: no
+`/localization/odom`, and `NAVIGATION UNAVAILABLE: the EKF restarted` every 15 s until the
+stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.
+In simulation an EKF exit still ends the launch.
+
+**AMCL restart.** `map_pose_publisher` retains the newest good `map->nav_odom` with its
+covariance on `/localization/map_correction`. A restarted AMCL applies it to `nav_odom->root` at its
+first scan, so driving meanwhile does not matter, and adds 0.05 m of std-dev per second of age
+for navigation drift. It refuses one older than 10 s. Then, or with none, it starts no
+filter and publishes no pose: `MAP LOCALIZATION UNAVAILABLE` every 15 s, and `mcb_relay` sends no
+corrections. Set the pose on `/initialpose`, or restart the stack at the team start with the
+MCB rebooted there. Passthrough odometry carries wheel slip, so AMCL does not resume on it.
+
 ## Testing
 
 The drift and jerk suite is `ros2 launch sim localization_tests.launch.py`;
@@ -168,7 +222,10 @@ It reads these `config/*.yaml` files from `install/`, so rebuild with
 flake8 and pep257 checks on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
-(success, validation, output collisions, reset stamps, timeout/busy), and the
+(success, validation, output collisions, reset stamps, timeout/busy), the
+`test_autosave` periodic-save suite (interrupted and failed saves), the
+[restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables)
+and `test_restart_continuity` and `test_amcl_resume` (real nodes killed after moving), and the
 standalone [field-map tests](#saved-map).
 
 ## Notes
@@ -448,8 +505,10 @@ fused. Two settings go together:
 Neither is safe alone. Real `ekf_node`, exact inputs, 4 m/s cruise, pose true mid-sweep
 (2026-12-25): -0.093 m with neither, +0.176 m with replay alone, -0.085 m with
 the offset alone, +0.001 m with both. An offset wrong by `d` seconds leaves
-`speed * d` metres of error. `test_late_scan_position` fails without either. The driver's stamp is not yet checked against the sweep on the
-robot ([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)).
+`speed * d` metres of error. `test_late_scan_position` fails without either, with and without
+`continue_navigation`. The driver's stamp is not yet checked against the sweep on the robot
+([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)). 0.044 s assumes
+the driver's current stamp: re-measure if the driver's stamp is changed to acquisition time.
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`
 multiplies the pose process covariance by the squared norm of the estimated
@@ -468,6 +527,10 @@ relative to heading-fixed `root`; a fixed cached mount interprets head motion as
 robot motion. Using the sensor itself as SLAM's tracking base makes that cached
 transform identity. The stamped `nav_odom->lidar` lookup carries the head's yaw
 and offset on every scan; `map->nav_odom` still corrects the public root pose.
+slam_toolbox's `/pose` and `map_start_pose` are therefore lidar poses. `map_pose_publisher`
+(`backend_frame: lidar`) converts the first to root, covariance included, and the backend
+(`start_pose_frame: root`) converts the team start to the lidar at the first scan. Until TF
+covers a pose's stamp, that pose is not used.
 AMCL and rf2o keep their `root` base and refresh the moving mount each scan
 ([AMCL](#configamclyaml)). This does not compensate physical scan
 tilt or height changes missing from the planar TF tree.
@@ -597,14 +660,26 @@ waits for the first nonzero `robot_id` on `/dji_serial_bridge/ref_sys`, then
 fresh raw `/odom` captured after assignment and within 0.3 m of raw zero.
 It initializes EKF with raw x/y plus team start, and all other state entries
 zero. Raw stamps must be nonzero, finite in x/y, no more than 0.5 s old and
-not in the future. Waiting for referee has no deadline; after assignment,
-missing usable odometry fails closed after 15 wall seconds. No EKF runs with
-a guessed team. The first valid team is held for that run; restart bringup
+not in the future. Waiting for referee has no deadline. After assignment, missing usable
+odometry logs `NAVIGATION UNAVAILABLE` every 15 s on the robot and keeps waiting; in
+simulation it ends the launch after 15 wall seconds. No EKF runs with a guessed team. The first valid team is held for that run; restart bringup
 to change teams.
 
+Raw odometry is zeroed only when the MCB boots, so it is displaced when just the
+Jetson stack restarts away from the start, or when the team arrives after the
+robot was driven. The field position is then unknown: the MCB may have booted
+anywhere, and POSE carries no MCB boot identity that could show it is still the
+boot an earlier run seeded from. The gate keeps waiting without a deadline and
+the launch, with CV and aiming, stays up. Navigation is unavailable:
+no `/localization/odom`, `/localization/map_odom`, RELOCALIZE or NAV_GOAL, and a
+`NAVIGATION UNAVAILABLE` error every 15 s. It starts by itself once raw odometry
+is back within 0.3 m of zero: return the robot to where the MCB booted, or
+reboot the MCB at the team start.
+
 `use_rf2o:=false` waits for team and a near-zero raw position before publishing
-the same field offset through passthrough. With rf2o enabled, its raw-zero
-`/scan_odom` is offset into `/localization/scan_odom` before EKF fusion, so scan
+the same field offset through passthrough, and reports a displaced start alike. With rf2o enabled, its raw-zero
+`/scan_odom` is offset into `/localization/scan_odom` before EKF fusion ([by the running
+navigation pose](#node-failures) on the robot, by the team start in simulation), so scan
 position cannot pull navigation back to zero. Input stamps, twist and covariance
 are preserved; `/odom` and rf2o's raw motion priors are unchanged.
 
@@ -635,7 +710,8 @@ The stock apt package ignores them, so the simulation checks for the fork; the r
 AMCL **always waits for actual REF_SYS**, including in a no-referee room
 workflow. Its process, map server and lifecycle manager do not start before
 the first valid team; startup then sets the team-start prior at root yaw zero.
-There is no default team or global-localization fallback. Saved-map `slam`
+There is no default team or global-localization fallback. A respawned AMCL
+[resumes](#node-failures) instead of using the team start again. Saved-map `slam`
 localization uses the same gate and team-start `map_start_pose`. Mapping bypasses
 that field prior: a blank map starts at map `(0, 0, 0)` using the inverse first
 navigation pose as SLAM Toolbox's reprocessing transform; loading a graph for

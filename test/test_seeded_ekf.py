@@ -195,6 +195,68 @@ def test_wall_timeout_with_stopped_ros_clock_never_starts_ekf(monkeypatch, capsy
     assert 'EKF was not started' in node.errors[0]
 
 
+def displaced_run(monkeypatch, messages, seconds_per_poll=10.0):
+    """Run the EKF gate on a wall clock that passes the 15 s deadline many times over."""
+    node = fake_ros(monkeypatch, messages)
+    clock = NS(now=0.0)
+
+    def monotonic():
+        return clock.now
+
+    spin = sys.modules['rclpy'].spin_once
+
+    def spin_once(node, timeout_sec):
+        spin(node, timeout_sec)
+        clock.now += seconds_per_poll
+
+    monkeypatch.setattr(gate.time, 'monotonic', monotonic)
+    monkeypatch.setattr(sys.modules['rclpy'], 'spin_once', spin_once)
+    monkeypatch.setattr(sys.modules['rclpy'], 'ok', lambda: bool(messages))
+    executed = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append(command) or 0)
+    code = gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team'])
+    return node, code, executed
+
+
+ASSIGNED = ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=False), 10_000_000_000)
+
+
+def later_odom(step, x):
+    nanos = 100_000_000 * step
+    return ('/odom', odom(nanos=nanos, x=x), 10_000_000_000 + nanos)
+
+
+def test_restart_two_metres_from_zero_keeps_the_launch_up_without_navigation(monkeypatch):
+    # Then the MCB link goes quiet: still no exit, since a restart could not seed either.
+    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 8)],
+                *[odom(seconds=1)] * 5]
+    node, code, executed = displaced_run(monkeypatch, messages)
+    assert messages == []
+    assert code == 0  # stopped by the end of the run, not by a timeout
+    assert executed == []
+    assert 1 < len(node.errors) < 7  # repeated, but throttled
+    assert all('NAVIGATION UNAVAILABLE' in text and '2.00 m' in text for text in node.errors)
+
+
+def test_displaced_restart_seeds_after_returning_to_zero(monkeypatch):
+    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)], later_odom(6, 0.2)]
+    _, code, executed = displaced_run(monkeypatch, messages)
+    assert code == 0
+    command, = executed
+    seed = json.loads(command[-1].removeprefix('initial_state:='))
+    assert seed == pytest.approx([STARTS[0][0] + 0.2, STARTS[0][1] + 0.002] + [0.0] * 13)
+
+
+def test_late_team_after_driving_never_guesses_the_field_position(monkeypatch):
+    # Near zero before assignment does not vouch: the robot may have booted in the pit.
+    before = [('/odom', odom(x=x), 10_000_000_000) for x in (0.0, 1.0, 2.0)]
+    messages = [*before, ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)]]
+    node, code, executed = displaced_run(monkeypatch, messages)
+    assert messages == []
+    assert (code, executed) == (0, [])
+    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
+
+
 def test_explicit_practice_team_adds_start_to_raw_seed(monkeypatch):
     messages = [odom(x=0.25)]
     fake_ros(monkeypatch, messages)
@@ -207,8 +269,9 @@ def test_exec_preserves_launch_configuration_and_overrides_only_seed(monkeypatch
     seed = [-4.067, 0.002] + [0.0] * 13
     received = []
 
-    def wait(sim, require_team, explicit_team, *, starts):
+    def wait(sim, require_team, explicit_team, *, starts, resident):
         assert starts == STARTS
+        assert resident is False
         received.append((sim, require_team))
         return seed
 
@@ -272,7 +335,7 @@ def test_launch_gates_amcl_independently_of_room_navigation(monkeypatch, require
     actions, opaque = load_launch(
         monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')
     factory = next(action.kwargs['function'] for action in actions if isinstance(action, opaque))
-    shutdown, node = factory(NS(launch_configurations={
+    shutdown, node = factory(NS(launch_configurations={'use_sim_time': 'true',
         'seed_from_raw_odom': 'false', 'seed_require_team': str(require_team).lower(),
         'initial_x': 'invalid', 'initial_y': 'invalid', 'seed_explicit_team': 'blue'}))
     handler, = shutdown.args
@@ -290,7 +353,8 @@ def test_launch_gates_amcl_independently_of_room_navigation(monkeypatch, require
     remappings = scan.kwargs['remappings']
     assert remappings[0][0] == '/odom'
     assert remappings[0][1].args == ('scan_navigation_odom_topic',)
-    assert remappings[1:] == [('/localization/odom', '/localization/scan_odom')]
+    assert remappings[1:] == [('/localization/odom', '/localization/scan_odom'),
+                              ('/localization/anchor_odom', '/localization/odom')]
 
 
 @pytest.mark.parametrize('configs, expected', [
@@ -307,7 +371,7 @@ def test_launch_simulation_ekf_overrides_are_opt_in(monkeypatch, configs, expect
     actions, opaque = load_launch(
         monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')
     factory = next(action.kwargs['function'] for action in actions if isinstance(action, opaque))
-    _, node = factory(NS(launch_configurations={
+    _, node = factory(NS(launch_configurations={'use_sim_time': 'true',
         'seed_require_team': 'true', **configs}))
     overrides = node.kwargs['parameters'][2:]
     if expected is None:
@@ -328,6 +392,10 @@ def test_launch_only_saved_localization_gets_team_map_prior_mapping_keeps_zero(m
     for mapping in (loaded_mapping, blank_mapping):
         assert mapping.kwargs['executable'] == 'localization_backend'
         assert mapping.kwargs['arguments'] == ['slam']
+    # The team start is a root pose, which slam_toolbox needs as its lidar base_frame's.
+    assert localization.kwargs['parameters'][1]['start_pose_frame'] == 'root'
+    for mapping in (loaded_mapping, blank_mapping):
+        assert 'start_pose_frame' not in mapping.kwargs['parameters'][1]
     assert loaded_mapping.kwargs['parameters'][1]['map_start_pose'] == [0.0, 0.0, 0.0]
     assert 'map_start_pose' not in blank_mapping.kwargs['parameters'][1]
     assert blank_mapping.kwargs['parameters'][1]['zero_origin_mapping'] is True
@@ -431,3 +499,50 @@ def test_supervision_propagates_child_signal(monkeypatch):
     assert gate.run_supervised(['backend']) == -signal.SIGTERM
     assert handlers[-1] == (signal.SIGTERM, signal.SIG_DFL)
     assert killed == [(gate.os.getpid(), signal.SIGTERM)]
+
+
+def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
+    # Raw /odom near zero proves nothing after driving: slip can hide metres.
+    messages = [ASSIGNED, later_odom(1, 0.1)]
+    fake_ros(monkeypatch, messages)
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
+    runs = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
+                              '--run-directory', str(tmp_path)]
+    assert gate.main(arguments) == 0
+    assert messages == []
+    assert 'disabled_at_startup:=true' not in runs[0][0]
+
+    monkeypatch.setitem(sys.modules, 'rclpy', None)  # a raw seed would need to import it
+    assert gate.main(arguments) == 0
+    command, _ = runs[1]
+    assert 'disabled_at_startup:=true' in command
+
+
+def test_robot_gate_outlasts_missing_odometry(monkeypatch, tmp_path):
+    messages = [ASSIGNED, *[odom(seconds=1)] * 6, later_odom(1, 0.1)]
+    node = fake_ros(monkeypatch, messages)
+    clock = iter(range(0, 10_000, 4))
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: float(next(clock)))
+    runs = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
+    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
+                                   '--run-directory', str(tmp_path)]) == 0
+    assert len(runs) == 1
+    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
+
+
+def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_path):
+    fake_ros(monkeypatch, [ASSIGNED])
+    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
+    commands = []
+    monkeypatch.setattr(gate, 'run_supervised', lambda command: commands.append(command) or 0)
+    monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
+                              '--run-directory', str(tmp_path)]
+    assert gate.main(arguments) == 0
+    assert gate.main(arguments) == 0
+    assert f'initial_pose.x:={STARTS[0][0]}' in commands[0]
+    assert commands[1][-2:] == ['-p', 'resume:=true']
+    assert not any('initial_pose' in item for item in commands[1])

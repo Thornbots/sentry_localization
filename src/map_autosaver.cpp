@@ -17,8 +17,11 @@
 // map.posegraph/.data via serialize_map (loadable with load_map:=true), and
 // map.pgm/.yaml written here from /map. Not slam_toolbox's save_map: it
 // starts a map_saver_cli process that must find /map within 2 s, and on the
-// sentry often didn't. Each save overwrites the last, so a power cut loses
-// at most period_s. A serialize still running skips its next turn.
+// sentry often didn't. Each save replaces the last only once it is complete and
+// on disk, so a power cut loses at most the save in progress. slam_toolbox
+// truncates its output files, so each graph gets its own .graph-<n> directory;
+// map.posegraph/.data are links through `graph`, one link renamed onto the new
+// pair. A serialize still running skips its next turn.
 #include <fcntl.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -92,6 +95,7 @@ public:
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm_now);
     const auto run_dir = std::filesystem::path(get_parameter("save_dir").as_string()) / stamp;
     std::filesystem::create_directories(run_dir);
+    run_dir_ = run_dir;
     base_ = (run_dir / "map").string();
     serialize_ = create_client<SerializePoseGraph>("/slam_toolbox/serialize_map");
     subscribe_map();
@@ -316,23 +320,68 @@ private:
       return;
     }
     const auto started = Clock::now();
+    const std::string stage = ".graph-" + std::to_string(++graph_count_);
+    std::error_code error;
+    std::filesystem::create_directory(run_dir_ / stage, error);
+    if (error) {
+      RCLCPP_WARN(get_logger(), "cannot stage the pose graph: %s", error.message().c_str());
+      return;
+    }
     auto req = std::make_shared<SerializePoseGraph::Request>();
-    req->filename = base_;
+    req->filename = (run_dir_ / stage / "map").string();
     serialize_pending_ = true;
     serialize_->async_send_request(
-      req, [this, started](rclcpp::Client<SerializePoseGraph>::SharedFuture f) {
+      req, [this, started, stage](rclcpp::Client<SerializePoseGraph>::SharedFuture f) {
         serialize_pending_ = false;
         const double took = since(started);
         const auto resp = f.get();
         if (resp && resp->result == 0) {
-          RCLCPP_INFO(get_logger(), "serialize_map ok in %.1f s", took);
+          try {
+            publish_graph(stage);
+            RCLCPP_INFO(get_logger(), "serialize_map ok in %.1f s", took);
+            return;
+          } catch (const std::exception & e) {
+            RCLCPP_WARN(get_logger(), "pose graph not saved, keeping the last: %s", e.what());
+          }
         } else if (resp) {
           RCLCPP_WARN(
             get_logger(), "serialize_map failed (%d) after %.1f s", resp->result, took);
         } else {
           RCLCPP_WARN(get_logger(), "serialize_map failed (None) after %.1f s", took);
         }
+        std::error_code ignored;
+        std::filesystem::remove_all(run_dir_ / stage, ignored);
       });
+  }
+
+  // Put a finished pair on disk, then switch both names to it with one rename.
+  void publish_graph(const std::string & stage)
+  {
+    namespace fs = std::filesystem;
+    for (const std::string name : {"map.posegraph", "map.data"}) {
+      const fs::path file = run_dir_ / stage / name;
+      if (!fs::is_regular_file(file) || !fs::file_size(file)) {
+        throw std::runtime_error("missing or empty " + file.string());
+      }
+      sentry_localization::sync_path(file.string());
+    }
+    sentry_localization::sync_path((run_dir_ / stage).string());
+    for (const std::string name : {"map.posegraph", "map.data"}) {
+      if (!fs::is_symlink(fs::symlink_status(run_dir_ / name))) {
+        fs::create_symlink(fs::path("graph") / name, run_dir_ / name);
+      }
+    }
+    const fs::path next = run_dir_ / ".graph-next";
+    fs::remove(next);
+    fs::create_directory_symlink(stage, next);
+    fs::rename(next, run_dir_ / "graph");
+    // The old pair goes only after the switch itself is on disk.
+    sentry_localization::sync_path(run_dir_.string());
+    if (!graph_dir_.empty()) {
+      std::error_code ignored;
+      fs::remove_all(run_dir_ / graph_dir_, ignored);
+    }
+    graph_dir_ = stage;
   }
 
   std::unique_ptr<ExplicitSave> explicit_;
@@ -340,7 +389,9 @@ private:
   rclcpp::TimerBase::SharedPtr watchdog_;
   int64_t started_stamp_;
   double timeout_s_, max_age_s_;
-  std::string base_;
+  std::string base_, graph_dir_;
+  std::filesystem::path run_dir_;
+  uint64_t graph_count_ = 0;
   rclcpp::Client<SerializePoseGraph>::SharedPtr serialize_;
   bool serialize_pending_ = false;
   nav_msgs::msg::OccupancyGrid::ConstSharedPtr map_;

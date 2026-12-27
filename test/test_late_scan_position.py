@@ -30,7 +30,8 @@ PACKAGE = Path(__file__).parents[1]
 SPEED = 3.0  # m/s
 SWEEP = 0.088  # s; the robot's scan_time
 DELIVERY = 0.09  # s after the scan stamp; the robot bags' median
-RUN = 5.0  # s
+REST = 1.5  # s parked first, so the robot path takes its scan offset while still
+RUN = 6.5  # s
 
 
 def launch_default_offset():
@@ -40,7 +41,7 @@ def launch_default_offset():
 
 
 @pytest.fixture
-def graph():
+def graph(continue_navigation):
     """Run the scan adapter and ekf_node as the launch does, in a private DDS domain."""
     previous = os.environ.get('ROS_DOMAIN_ID')
     os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
@@ -54,6 +55,8 @@ def graph():
         subprocess.Popen([
             str(adapter), '--ros-args', *starts, '-p', 'require_team:=false',
             '-p', f'stamp_offset_s:={launch_default_offset()}',
+            '-p', f'continue_navigation:={str(continue_navigation).lower()}',
+            '-r', '/localization/anchor_odom:=/localization/odom',
             '-r', '/odom:=/scan_odom', '-r', '/localization/odom:=/localization/scan_odom']),
         subprocess.Popen([
             str(ekf), '--ros-args', '-r', '__node:=ekf_filter_node',
@@ -80,6 +83,7 @@ def graph():
             os.environ['ROS_DOMAIN_ID'] = previous
 
 
+@pytest.mark.parametrize('continue_navigation', [False, True])
 def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
     """At constant speed, each output matches the truth at its own stamp."""
     node = graph
@@ -98,6 +102,9 @@ def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
 
     start = now() + 0.2
 
+    def truth(at):
+        return SPEED * max(0.0, at - REST)
+
     def message(at, x):
         out = Odometry()
         out.header.stamp = Time(nanoseconds=int((start + at) * 1e9)).to_msg()
@@ -105,13 +112,13 @@ def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
         out.pose.pose.position.x = x
         out.pose.pose.orientation.w = 1.0
         out.pose.covariance[0] = out.pose.covariance[7] = 0.0004  # config/rf2o.yaml
-        out.twist.twist.linear.x = SPEED
+        out.twist.twist.linear.x = SPEED if at >= REST else 0.0
         out.twist.covariance[0] = out.twist.covariance[7] = 0.0001
         return out
 
     # rf2o's pose is where the robot was mid-sweep; the stamp is the start of the sweep.
     events = [(i / 90, wheels, message(i / 90, 0.0)) for i in range(int(RUN * 90))]
-    events += [(i * SWEEP + DELIVERY, scans, message(i * SWEEP, SPEED * (i + 0.5) * SWEEP))
+    events += [(i * SWEEP + DELIVERY, scans, message(i * SWEEP, truth((i + 0.5) * SWEEP)))
                for i in range(int(RUN / SWEEP))]
     for due, publisher, msg in sorted(events, key=lambda event: event[0]):
         while now() < start + due:
@@ -121,8 +128,8 @@ def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
     errors = []
     for msg in outputs:
         at = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 - start
-        if at > 2.0:  # after the filter has settled
-            errors.append(msg.pose.pose.position.x - SPEED * at)
+        if at > REST + 2.0:  # after the filter has settled
+            errors.append(msg.pose.pose.position.x - truth(at))
     assert len(errors) > 30
     # One-sided configs miss by about 0.07 m (no replay) and 0.13 m (no restamp).
     assert abs(sum(errors) / len(errors)) < 0.02

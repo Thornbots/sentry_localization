@@ -92,10 +92,13 @@ TEST(NavigationOffset, RejectsNonzeroBootButAllowsTravelAfterZeroBoot)
   nav_msgs::msg::Odometry raw;
   raw.pose.pose.position.x = 3.53;
   EXPECT_FALSE(offset.apply(raw, "nav_odom"));
+  EXPECT_TRUE(offset.displaced());
   raw.pose.pose.position.x = 0.0;
   ASSERT_TRUE(offset.apply(raw, "nav_odom"));
+  EXPECT_FALSE(offset.displaced());
   raw.pose.pose.position.x = 2.0;
   EXPECT_DOUBLE_EQ(offset.apply(raw, "nav_odom")->pose.pose.position.x, 6.1);
+  EXPECT_FALSE(offset.displaced());
 }
 
 TEST(NavigationOffset, RoomWorkflowKeepsZeroOffsetWithoutReferee)

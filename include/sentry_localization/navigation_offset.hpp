@@ -63,9 +63,11 @@ public:
       return std::nullopt;
     }
     const auto & position = raw.pose.pose.position;
-    if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
-      (!started_ && require_zero_start_ && std::hypot(position.x, position.y) > 0.3))
-    {
+    if (!std::isfinite(position.x) || !std::isfinite(position.y)) {
+      return std::nullopt;
+    }
+    displaced_ = !started_ && require_zero_start_ && std::hypot(position.x, position.y) > 0.3;
+    if (displaced_) {
       return std::nullopt;
     }
     started_ = true;
@@ -76,10 +78,14 @@ public:
     return out;
   }
 
+  // The last finite pose was withheld for being too far from odometry zero.
+  bool displaced() const {return displaced_;}
+
 private:
   TeamStarts starts_;
   bool require_zero_start_;
   bool started_{false};
+  bool displaced_{false};
   std::optional<double> start_x_;
   double start_y_{0.0};
 };
