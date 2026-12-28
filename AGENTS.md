@@ -15,7 +15,7 @@ Own SLAM/AMCL/EKF and their tuning; hardware, URDF and relay belong to
 
 Rerun [drift/EKF suites](../sim/README.md#more-on-the-tests) after backend/noise
 changes; rf2o changes also need `scan_degraded` and `drift_correction` at 0.15 slip.
-Sim/bench runs require [approval](../AGENTS.md#containers-and-runs).
+Sim/bench runs need no [approval](../AGENTS.md#containers-and-runs).
 
 ## Open
 

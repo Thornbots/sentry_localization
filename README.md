@@ -7,8 +7,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
 
 ## Contract with thornbots_pkg
 
-- In: `/odom` (raw wheel odometry from `pose_translator`) and `/scan` (lidar
-  driver or `sim`).
+- In: `/odom` (raw wheel odometry from `pose_translator`) and `/scan`
+  (`thornbots_pkg`'s `lidar_self_filter`).
 - Out: `/localization/odom` in `nav_odom` in every mode. The broadcaster
   compares it with same-stamp raw `/odom` to publish translation-only
   `nav_odom->odom`; raw `odom->root` remains independent.
@@ -83,7 +83,7 @@ source, with any mode:
 2026-09-20), so the stack runs rf2o + the EKF unless you pass
 `use_rf2o:=false`.
 
-`use_rf2o:=true` also starts `rf2o_laser_odometry_node` on raw `/scan`. The
+`use_rf2o:=true` also starts `rf2o_laser_odometry_node` on `/scan`. The
 Thornbots fork re-queries `lidar->root` every scan, so the head-mounted lidar
 can move.
 
@@ -159,7 +159,7 @@ writes; hidden staging directories can remain after process shutdown and are
 never published as successful snapshots. Explicit directories are separate from
 periodic backups. Backends and noise parameters are unchanged.
 
-Nodes (C++, `src/`): `ekf_input_publisher`, `passthrough_odom_publisher`, `map_pose_publisher` (math in
+Nodes (C++, `src/`): `localization_backend`, `ekf_input_publisher`, `passthrough_odom_publisher`, `map_pose_publisher` (math in
 `map_pose_core`) and `map_autosaver` (file writers in `map_image`). `thornbots_pkg/src/mcb_relay.cpp` compares
 `/localization/map_odom` with its held navigation estimate; mapping/none use
 team-start `/localization/odom`.
@@ -220,8 +220,8 @@ see `sim/README.md`.
 It reads these `config/*.yaml` files from `install/`, so rebuild with
 `--symlink-install` after editing them.
 
-`colcon test --packages-select sentry_localization` runs the ament copyright,
-flake8 and pep257 checks on `launch/`, plus gtest unit tests for
+`colcon test --packages-select sentry_localization` runs the ament copyright
+check, flake8 and pep257 on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
@@ -316,7 +316,7 @@ head's yaw joint 0.22 m off its axis, and its TF comes from
 is seeded with the head's swing between the two scans' extrinsics. Until
 2026-10-22 the head TF was throttled to 20 Hz and the seed held the head
 still, so a parked robot gained 0.1-0.4 m whenever the head slewed onto a
-target; nothing corrects that while parked, since AMCL waits for
+target; nothing corrected that while parked, since AMCL then waited for
 `update_min_d` of motion.
 
 Two upstream bugs are fixed with it, in every mode: a failed match used to
@@ -439,7 +439,7 @@ matched `unmapped_obstacle`'s ~0.2-0.3m noise floor, where the alpha,
 model. Sim's lidar matches the RPLIDAR A2M8's 720-bin grid with 0.01 m
 noise ([sim README](../sim/README.md#lidar-format-and-model-limits)) and runs
 on the real field mesh. 0.15 measured worse (see Tuning history), but on the
-old noise model, and nothing has been re-measured since. Live remeasurement is tracked in [H-amcl-noise](../docs/ROADMAP.md#additional-mini-work);
+old noise model, and nothing has been re-measured since;
 0.08 remains a starting value, not a completed calibration.
 
 **do_beamskip: true** (stock `false`, 2026-07-21) drops beams that disagree
@@ -718,16 +718,14 @@ and let the chassis settle before resuming. On the real robot, keep the head
 centred and still while mapping: the Oct 25 rehearsal measured head-turn-dependent
 map shifts and the lidar mount remains under investigation. Old workflow prompts suggesting a parked head
 sweep are not hardware acceptance guidance. Both workflow modes launch the full
-`auto.launch.py` graph (without YOLO), including CV aim/patrol by default. For
+`auto.launch.py` graph (without YOLO), including CV aim and idle looks by default. For
 manual mapping/localization append `enable_cv_target_bridge:=false
- enable_target_selector:=false enable_target_tracker:=false patrol_enabled:=false`
+ enable_target_selector:=false enable_target_tracker:=false`
 (on one command line). These flags suppress Jetson head commands; they do not
-lock the firmware gimbal. At pinned MCBV3 `8d46da5`, select controller left MID
+lock the firmware gimbal. Select controller left MID
 (out of automatic aim/fire) and right MID (manual no-spin), centre with the
 right stick and leave it neutral; verify the head stays still. Keep the controller
-on and avoid keyboard/autonomous modes during acceptance. `patrol_enabled:=false`
-alone still permits target aim. Draft workspace #100 removes patrol; recheck the
-flags and firmware controls when adopting it. Fill coverage gaps by moving between
+on and avoid keyboard/autonomous modes during acceptance. Fill coverage gaps by moving between
 level stations with overlapping views, checking that scans stay on mapped walls.
 Long unobserved transfers leave wheel slip for the next match to recover.
 Reduced speed alone did not make the simulated rough crossings reliable.
