@@ -7,8 +7,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
 
 ## Contract with thornbots_pkg
 
-- In: `/odom` (raw wheel odometry from `pose_translator`) and `/scan` (lidar
-  driver or `sim`).
+- In: `/odom` (raw wheel odometry from `pose_translator`) and `/scan`
+  (`thornbots_pkg`'s `lidar_self_filter`).
 - Out: `/localization/odom` in `nav_odom` in every mode. The broadcaster
   compares it with same-stamp raw `/odom` to publish translation-only
   `nav_odom->odom`; raw `odom->root` remains independent.
@@ -83,7 +83,7 @@ source, with any mode:
 2026-09-20), so the stack runs rf2o + the EKF unless you pass
 `use_rf2o:=false`.
 
-`use_rf2o:=true` also starts `rf2o_laser_odometry_node` on raw `/scan`. The
+`use_rf2o:=true` also starts `rf2o_laser_odometry_node` on `/scan`. The
 Thornbots fork re-queries `lidar->root` every scan, so the head-mounted lidar
 can move.
 
@@ -159,7 +159,7 @@ writes; hidden staging directories can remain after process shutdown and are
 never published as successful snapshots. Explicit directories are separate from
 periodic backups. Backends and noise parameters are unchanged.
 
-Nodes (C++, `src/`): `ekf_input_publisher`, `passthrough_odom_publisher`, `map_pose_publisher` (math in
+Nodes (C++, `src/`): `localization_backend`, `ekf_input_publisher`, `passthrough_odom_publisher`, `map_pose_publisher` (math in
 `map_pose_core`) and `map_autosaver` (file writers in `map_image`). `thornbots_pkg/src/mcb_relay.cpp` compares
 `/localization/map_odom` with its held navigation estimate; mapping/none use
 team-start `/localization/odom`.
@@ -193,8 +193,9 @@ wheel velocity in between, and any slip in those seconds stays until AMCL correc
 Simulation keeps the team-start offset.
 
 **EKF restart.** Only the first EKF of a launch seeds from raw `/odom`. After driving, wheel
-slip makes raw odometry wrong even when it reads zero, so `seeded_ekf` records the first seed in
-a directory made per launch, and a later process starts its filter disabled. It takes the
+slip makes raw odometry wrong even when it reads zero, so once the EKF publishes, `seeded_ekf`
+records it in a directory made per launch, and a later process starts its filter disabled. An EKF
+that dies before publishing held no position, so its successor seeds like the first. It takes the
 position from `/localization/scan_odom`, which kept its offset, hands it to the filter with a
 0.5 m std-dev and only then enables it. Each scan refreshes that position until the EKF is seen
 publishing, since its inputs can connect seconds after it starts. Until the next scan position `mcb_relay` ignores
@@ -203,7 +204,8 @@ these poses. If scan position was lost too, nothing can place the robot: no
 stack is restarted at the team start with the MCB rebooted there. CV and aiming keep running.
 In simulation an EKF exit still ends the launch.
 
-**AMCL restart.** `map_pose_publisher` retains the newest good `map->nav_odom` with its
+**AMCL restart.** An AMCL that died before publishing `/amcl_pose` starts again from the team
+start. After that, `map_pose_publisher` retains the newest good `map->nav_odom` with its
 covariance on `/localization/map_correction`. A restarted AMCL applies it to `nav_odom->root` at its
 first scan, so driving meanwhile does not matter, and adds 0.05 m of std-dev per second of age
 for navigation drift. It refuses one older than 10 s. Then, or with none, it starts no
@@ -218,8 +220,8 @@ see `sim/README.md`.
 It reads these `config/*.yaml` files from `install/`, so rebuild with
 `--symlink-install` after editing them.
 
-`colcon test --packages-select sentry_localization` runs the ament copyright,
-flake8 and pep257 checks on `launch/`, plus gtest unit tests for
+`colcon test --packages-select sentry_localization` runs the ament copyright
+check, flake8 and pep257 on `launch/`, plus gtest unit tests for
 `map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
@@ -314,7 +316,7 @@ head's yaw joint 0.22 m off its axis, and its TF comes from
 is seeded with the head's swing between the two scans' extrinsics. Until
 2026-10-22 the head TF was throttled to 20 Hz and the seed held the head
 still, so a parked robot gained 0.1-0.4 m whenever the head slewed onto a
-target; nothing corrects that while parked, since AMCL waits for
+target; nothing corrected that while parked, since AMCL then waited for
 `update_min_d` of motion.
 
 Two upstream bugs are fixed with it, in every mode: a failed match used to
@@ -437,7 +439,7 @@ matched `unmapped_obstacle`'s ~0.2-0.3m noise floor, where the alpha,
 model. Sim's lidar matches the RPLIDAR A2M8's 720-bin grid with 0.01 m
 noise ([sim README](../sim/README.md#lidar-format-and-model-limits)) and runs
 on the real field mesh. 0.15 measured worse (see Tuning history), but on the
-old noise model, and nothing has been re-measured since. Live remeasurement is tracked in [H-amcl-noise](../docs/ROADMAP.md#additional-mini-work);
+old noise model, and nothing has been re-measured since;
 0.08 remains a starting value, not a completed calibration.
 
 **do_beamskip: true** (stock `false`, 2026-07-21) drops beams that disagree
@@ -741,16 +743,14 @@ and let the chassis settle before resuming. On the real robot, keep the head
 centred and still while mapping: the Oct 25 rehearsal measured head-turn-dependent
 map shifts and the lidar mount remains under investigation. Old workflow prompts suggesting a parked head
 sweep are not hardware acceptance guidance. Both workflow modes launch the full
-`auto.launch.py` graph (without YOLO), including CV aim/patrol by default. For
+`auto.launch.py` graph (without YOLO), including CV aim and idle looks by default. For
 manual mapping/localization append `enable_cv_target_bridge:=false
- enable_target_selector:=false enable_target_tracker:=false patrol_enabled:=false`
+ enable_target_selector:=false enable_target_tracker:=false`
 (on one command line). These flags suppress Jetson head commands; they do not
-lock the firmware gimbal. At pinned MCBV3 `8d46da5`, select controller left MID
+lock the firmware gimbal. Select controller left MID
 (out of automatic aim/fire) and right MID (manual no-spin), centre with the
 right stick and leave it neutral; verify the head stays still. Keep the controller
-on and avoid keyboard/autonomous modes during acceptance. `patrol_enabled:=false`
-alone still permits target aim. Draft workspace #100 removes patrol; recheck the
-flags and firmware controls when adopting it. Fill coverage gaps by moving between
+on and avoid keyboard/autonomous modes during acceptance. Fill coverage gaps by moving between
 level stations with overlapping views, checking that scans stay on mapped walls.
 Long unobserved transfers leave wheel slip for the next match to recover.
 Reduced speed alone did not make the simulated rough crossings reliable.
@@ -837,3 +837,30 @@ pole, which the map lacks. A tilted chassis can put the Side lower bar or the
 0.41 m tier tops into real scans; this map does not model that. The
 [sim AMCL suite](../sim/README.md#localization-drift-suite) is the runtime check
 on this map; hardware needs the physical field.
+
+## Planning maps
+
+`map/planning_red` and `map/planning_blue` are for path planning only
+([thornbots_nav](../nav_pkg/README.md#nav2-planner)); AMCL never loads them. `clean_map`
+cannot plan: it is a slice at lidar height, so it shows the Central High Ground, the
+lower Side High Ground tier, the bucket and the Scoring Areas as free floor.
+
+`tools/planning_map.py` reads the same collision meshes as sim and projects everything
+between 0.03 m and 0.55 m onto the floor. That covers the 0.52 m robot, so both Limbo
+Bars are closed and the high grounds are blocked with their ramps. A cell is occupied if
+any geometry enters it, so gaps are never wider than the mesh. Floor that cannot be
+reached from the seed is occupied too; there is no unknown space.
+
+[`map/planning_map.yaml`](map/planning_map.yaml) lists everything added by hand: the
+bucket, both Scoring Areas and the opponent's Resupply Zone, which is why there is one
+map per team. The dimensions are nominal; the rules allow the field to differ by 10%.
+
+Regenerate after a change to sim's field or to that file:
+
+```bash
+python3 tools/planning_map.py ../sim/world/ARCC_S2_3v3.sdf map
+python3 -m pytest test/test_planning_map.py
+```
+
+`test_planning_map` compares the saved maps with sim's mesh whenever a `sim` checkout
+is beside this one, as in the workspace and in CI, or `FIELD_MAP_WORLD` names a world.

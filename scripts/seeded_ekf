@@ -225,6 +225,44 @@ def resume_navigation(child, stopping, use_sim_time):
         rclpy.try_shutdown()
 
 
+def mark_once_published(child, stopping, use_sim_time, backend, marker):
+    """
+    Create the marker when the child publishes its first output.
+
+    A child that dies before that never held a position, so its successor starts afresh.
+    """
+    import rclpy
+    from geometry_msgs.msg import PoseWithCovarianceStamped
+    from nav_msgs.msg import Odometry
+    from rclpy.parameter import Parameter
+    from rclpy.qos import DurabilityPolicy, QoSProfile
+    from rclpy.signals import SignalHandlerOptions
+
+    rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+    node = rclpy.create_node('seed_marker_gate', parameter_overrides=[
+        Parameter('use_sim_time', value=use_sim_time)])
+    published = []
+    if backend == 'amcl':
+        # AMCL publishes rarely while parked, but retains its last pose.
+        node.create_subscription(
+            PoseWithCovarianceStamped, '/amcl_pose', published.append,
+            QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
+    else:
+        node.create_subscription(Odometry, '/localization/odom', published.append, 10)
+    try:
+        while not published and not stopping:
+            alive = child.poll() is None
+            rclpy.spin_once(node, timeout_sec=0.1)  # once more after an exit, for queued output
+            if not alive:
+                break
+        if published:
+            with open(marker, 'w'):
+                pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
 def last_correction(use_sim_time):
     """
     Return parameters that resume AMCL from the last map->nav_odom it produced.
@@ -333,7 +371,7 @@ def main(argv=None):
                         'data, whose arrival would set the process start time. EKF only.')
     parser.add_argument('--run-directory', default='',
                         help='Robot only: directory launch makes for this run. Records that the '
-                        'EKF or AMCL was seeded, so a respawned one never starts from raw '
+                        'EKF or AMCL has published, so a respawned one never starts from raw '
                         '/odom or the team start again.')
     for team in ('red', 'blue'):
         for axis in ('x', 'y'):
@@ -395,9 +433,9 @@ def main(argv=None):
                 command.extend(['-p', 'disabled_at_startup:=true'])
                 return run_supervised(command, lambda child, stopping: resume_navigation(
                     child, stopping, options.seed_use_sim_time == 'true'))
-        if seeded:
-            with open(seeded, 'w'):
-                pass
+        if seeded and options.backend != 'slam':  # slam is never respawned
+            return run_supervised(command, lambda child, stopping: mark_once_published(
+                child, stopping, options.seed_use_sim_time == 'true', options.backend, seeded))
         return run_supervised(command)
     except (TimeoutError, RuntimeError, OSError) as error:
         print(f'seeded_ekf: {error}', file=sys.stderr)

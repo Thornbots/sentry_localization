@@ -513,6 +513,7 @@ def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
     assert gate.main(arguments) == 0
     assert messages == []
     assert 'disabled_at_startup:=true' not in runs[0][0]
+    (tmp_path / 'ekf_seeded').touch()  # it published
 
     monkeypatch.setitem(sys.modules, 'rclpy', None)  # a raw seed would need to import it
     assert gate.main(arguments) == 0
@@ -537,12 +538,80 @@ def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_
     fake_ros(monkeypatch, [ASSIGNED])
     monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
     commands = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: commands.append(command) or 0)
+    monkeypatch.setattr(gate, 'run_supervised', lambda command, *_: commands.append(command) or 0)
     monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
     arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
                               '--run-directory', str(tmp_path)]
     assert gate.main(arguments) == 0
+    (tmp_path / 'amcl_seeded').touch()  # it published
     assert gate.main(arguments) == 0
     assert f'initial_pose.x:={STARTS[0][0]}' in commands[0]
     assert commands[1][-2:] == ['-p', 'resume:=true']
     assert not any('initial_pose' in item for item in commands[1])
+
+
+def supervised_run(monkeypatch, outputs):
+    """Fake run_supervised: the child publishes `outputs` on its output topic, then exits."""
+    commands = []
+
+    def supervise(command, while_starting=None):
+        commands.append(command)
+        first = not any(x in command for x in ('disabled_at_startup:=true', 'resume:=true'))
+        if while_starting is not None and first:
+            node = fake_ros(monkeypatch, [(topic, object(), 0) for topic in outputs])
+            queued = node.callbacks
+            monkeypatch.setattr(sys.modules['rclpy'], 'init', lambda args, **kwargs: None)
+            monkeypatch.setitem(sys.modules, 'rclpy.signals', NS(
+                SignalHandlerOptions=NS(NO=0)))
+            monkeypatch.setitem(sys.modules, 'geometry_msgs', NS())
+            monkeypatch.setitem(sys.modules, 'geometry_msgs.msg', NS(
+                PoseWithCovarianceStamped=object()))
+            monkeypatch.setattr(sys.modules['rclpy.qos'], 'DurabilityPolicy',
+                                NS(TRANSIENT_LOCAL=1), raising=False)
+            monkeypatch.setattr(sys.modules['rclpy.qos'], 'QoSProfile',
+                                lambda **kwargs: None, raising=False)
+            polls = iter([None] * len(outputs))
+            while_starting(NS(poll=lambda: next(polls, 1)), [])
+            assert queued and node.destroyed
+        return 1
+
+    monkeypatch.setattr(gate, 'run_supervised', supervise)
+    return commands
+
+
+@pytest.mark.parametrize('published', [False, True])
+def test_only_an_ekf_that_published_is_restarted(monkeypatch, tmp_path, published):
+    seeds = []
+    monkeypatch.setattr(gate, 'wait_for_seed', lambda *a, **k: seeds.append(1) or [0.0] * 15)
+    commands = supervised_run(monkeypatch, ['/localization/odom'] if published else [])
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--run-directory', str(tmp_path)]
+    gate.main(arguments)
+    gate.main(arguments)
+    assert ('disabled_at_startup:=true' in commands[1]) == published
+    assert len(seeds) == (1 if published else 2)
+
+
+@pytest.mark.parametrize('published', [False, True])
+def test_only_an_amcl_that_published_is_resumed(monkeypatch, tmp_path, published):
+    monkeypatch.setattr(gate, 'wait_for_seed', lambda *a, **k: [1.0, 2.0] + [0.0] * 13)
+    monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
+    commands = supervised_run(monkeypatch, ['/amcl_pose'] if published else [])
+    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
+                              '--run-directory', str(tmp_path)]
+    gate.main(arguments)
+    gate.main(arguments)
+    assert ('resume:=true' in commands[1]) == published
+    assert ('initial_pose.x:=1.0' in commands[1]) != published
+
+
+def test_each_launch_gets_its_own_run_directory(monkeypatch):
+    # So a marker left behind by a killed launch is never read by the next one.
+    def run_directory():
+        actions, _ = load_launch(
+            monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')
+        amcl = next(a for a in actions if a.kwargs.get('name') == 'localization_container')
+        return str([getattr(part, 'args', part) for item in amcl.kwargs['arguments']
+                    if isinstance(item, list) for part in item])
+
+    first = run_directory()
+    assert 'sentry_localization_' in first and first != run_directory()
