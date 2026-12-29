@@ -162,7 +162,7 @@ never published as successful snapshots. Explicit directories are separate from
 periodic backups. Backends and noise parameters are unchanged.
 
 Nodes (C++, `src/`): `localization_backend`, `ekf_input_publisher`, `passthrough_odom_publisher`, `map_pose_publisher` (math in
-`map_pose_core`) and `map_autosaver` (file writers in `map_image`). `thornbots_pkg/src/mcb_relay.cpp` compares
+`map_pose_core`) and `map_autosaver` (file writers in `map_image`). `scan_timing_test` is an operator tool, not part of the stack. `thornbots_pkg/src/mcb_relay.cpp` compares
 `/localization/map_odom` with its held navigation estimate; mapping/none use
 team-start `/localization/odom`.
 
@@ -224,13 +224,59 @@ It reads these `config/*.yaml` files from `install/`, so rebuild with
 
 `colcon test --packages-select sentry_localization` runs the ament copyright
 check, flake8 and pep257 on `launch/`, plus gtest unit tests for
-`map_pose_core`, `map_image`, EKF inputs and navigation offsets, the standalone
+`map_pose_core`, `map_image`, `scan_timing_core`, EKF inputs and navigation offsets, the standalone
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
 `test_autosave` periodic-save suite (interrupted and failed saves), the
 [restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables, also the late-scan switch)
-and `test_restart_continuity` and `test_amcl_resume` (real nodes killed after moving), and the
+and `test_restart_continuity` and `test_amcl_resume` (real nodes killed after moving),
+`test_scan_timing_ros` (the [timing tool](#scan-timing-test) on real rf2o and swept scans with known delays), and the
 standalone [field-map tests](#saved-map).
+
+### Scan timing test
+
+`scan_timing_test` measures `scan_pose_time_offset_s`, the time from a scan's stamp to when its
+rf2o position was true ([why](#configekfyaml)). Run it in the container beside the running stack,
+in a cleared area with the robot parked and `use_rf2o:=true`:
+
+```bash
+ros2 run sentry_localization scan_timing_test                    # live: guide, record, measure
+ros2 run sentry_localization scan_timing_test --bag scan_timing_<time>/bag    # again, offline
+```
+
+It never commands motion. An operator drives by remote: straight legs of at least 2 m at 2 m/s or
+more, forward then back along one line, hard starts and stops, 1 s still between legs, head still.
+It checks that `/scan`, `/scan_odom`, `/scan_odom/quality`, `/odom` and `/localization/odom` arrive,
+reads the driver's `stamp_from_first_sample`, says after each leg whether it counted and what is
+still needed (three each way; `--legs`), and stops by itself or after `--timeout` (300 s).
+`scan_timing_<time>/` keeps the bag, `result.txt` and the replay's node logs.
+
+- **Exit 0, `PASS`:** the offset with its 95% uncertainty, the exact setting, and the EKF's
+  along-track error with the fix off and on, from replaying the bag through the real adapter and
+  `ekf_node`. The setting is only printed, never applied.
+  **It holds for one heading.** The lidar measures its rays over an 88 ms sweep, and rf2o's
+  position is true when the rays that saw walls across the path were measured. In simulation with
+  mid-sweep at 22 ms, four headings a quarter turn apart gave 15.8, 26.3, 14.0 and 28.8 ms (mean
+  21.2). One heading can be about 8 ms from the mean, so don't use a
+  number until all four are averaged.
+- **Exit 1, `FAIL`:** a reason and no number. Among them: too few good legs, legs that disagree by
+  more than 10 ms, an uncertainty over 5 ms, `/odom` twist at zero, a clock step, an unknown
+  stamp mode, simulation-time stamps, or a replay that is no better with the fix on.
+
+The replay runs on its own loopback-only ROS domain (`--domain`, 98), so nothing it publishes can
+reach the robot. For a bag recorded by something else, give `--stamp-mode now` or `first_sample`.
+
+**Method.** Within one leg the scan path is fitted as `offset + scale * wheel path(stamp + delay) +
+drift * time`. A delay shifts the path only while the robot moves, and in proportion to speed; at
+rest before and after the leg it does nothing, so the rests fix the offset, scale and drift
+and the starts and stops fix the delay. The fit weights the scan path as a random walk (match
+errors add up) plus white noise (stamp jitter), and a match not graded good breaks the walk,
+so rf2o's fallback to wheel motion cannot pull the delay to zero. Legs are fitted one by one; the
+result is the mean of the two directions' means.
+
+**Limit.** Wheels that slip at every start and slip back at every stop look exactly like a delay:
+1 cm at 2.5 m/s is 4 ms, in both directions, and neither the uncertainty nor the replay shows it.
+Drive on a floor with grip, and repeat at another speed or on another surface before using the number.
 
 ## Notes
 
@@ -516,7 +562,8 @@ which is not yet checked on the robot
 ([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)). rf2o on synthetic
 swept scans stamped at the start of an 88 ms sweep fits truth best 43-51 ms after the stamp, for
 either spin direction. Calculated from the SDK, not measured: today's `now()` stamp falls 16-23 ms
-into the sweep, which would make it 21-28 ms. Measure it, and measure again whenever the driver's
+into the sweep, which would make it 21-28 ms.
+[Measure it](#scan-timing-test), and measure again whenever the driver's
 `stamp_from_first_sample` changes. Simulated rays all share the stamp, so there it is 0.
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`

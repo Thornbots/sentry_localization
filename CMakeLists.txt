@@ -14,9 +14,13 @@ find_package(builtin_interfaces REQUIRED)
 find_package(rosidl_default_generators REQUIRED)
 rosidl_generate_interfaces(${PROJECT_NAME} "srv/SaveMap.srv"
   DEPENDENCIES builtin_interfaces)
+find_package(ament_index_cpp REQUIRED)
+find_package(diagnostic_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(dji_serial_bridge REQUIRED)
 find_package(nav_msgs REQUIRED)
+find_package(rosbag2_cpp REQUIRED)
+find_package(rosbag2_storage REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
@@ -33,7 +37,7 @@ find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
 # Pure logic (no rclcpp), unit-tested.
-add_library(${PROJECT_NAME}_core src/map_pose_core.cpp src/map_image.cpp)
+add_library(${PROJECT_NAME}_core src/map_pose_core.cpp src/map_image.cpp src/scan_timing_core.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
@@ -50,6 +54,11 @@ ament_target_dependencies(passthrough_odom_publisher dji_serial_bridge nav_msgs 
 add_executable(ekf_input_publisher src/ekf_input_publisher.cpp)
 target_include_directories(ekf_input_publisher PRIVATE include)
 ament_target_dependencies(ekf_input_publisher nav_msgs rclcpp)
+
+add_executable(scan_timing_test src/scan_timing_test.cpp)
+target_link_libraries(scan_timing_test ${PROJECT_NAME}_core)
+ament_target_dependencies(scan_timing_test ament_index_cpp diagnostic_msgs nav_msgs rclcpp
+  rosbag2_cpp rosbag2_storage sensor_msgs)
 
 add_executable(map_pose_publisher src/map_pose_publisher.cpp)
 target_link_libraries(map_pose_publisher ${PROJECT_NAME}_core)
@@ -69,6 +78,7 @@ install(TARGETS ${PROJECT_NAME}_core
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
 install(TARGETS localization_backend passthrough_odom_publisher ekf_input_publisher map_pose_publisher map_autosaver
+  scan_timing_test
   DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/seeded_ekf DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config map DESTINATION share/${PROJECT_NAME})
@@ -115,6 +125,11 @@ if(BUILD_TESTING)
   ament_pep257(launch)
   ament_add_gtest(test_map_pose_core test/test_map_pose_core.cpp)
   target_link_libraries(test_map_pose_core ${PROJECT_NAME}_core)
+  ament_add_gtest(test_scan_timing_core test/test_scan_timing_core.cpp)
+  target_link_libraries(test_scan_timing_core ${PROJECT_NAME}_core)
+  ament_add_pytest_test(test_scan_timing_ros test/test_scan_timing_ros.py TIMEOUT 600
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    ENV "PYTEST_ADDOPTS=-p no:anyio")
   ament_add_gtest(test_map_image test/test_map_image.cpp)
   target_link_libraries(test_map_image ${PROJECT_NAME}_core)
   ament_add_gtest(test_ekf_input test/test_ekf_input.cpp)
