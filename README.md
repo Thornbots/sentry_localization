@@ -254,6 +254,10 @@ still needed (three each way; `--legs`), and stops by itself or after `--timeout
 - **Exit 0, `PASS`:** the offset with its 95% uncertainty, the exact setting, and the EKF's
   along-track error with the fix off and on, from replaying the bag through the real adapter and
   `ekf_node`. The setting is only printed, never applied.
+  **It holds for one heading.** The lidar measures its rays over an 88 ms sweep, and rf2o's
+  position is true when the rays that saw walls across the path were measured. In simulation with
+  mid-sweep at 22 ms, four headings a quarter turn apart gave 15.8, 26.3, 14.0 and 28.8 ms (mean
+  21.2). Run the test at all four and use the mean; a single run can be 8 ms from it.
 - **Exit 1, `FAIL`:** a reason and no number. Among them: too few good legs, legs that disagree by
   more than 10 ms, an uncertainty over 5 ms, `/odom` twist at zero, a clock step, an unknown
   stamp mode, simulation-time stamps, or a replay that is no better with the fix on.

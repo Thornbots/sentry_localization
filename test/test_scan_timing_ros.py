@@ -73,12 +73,15 @@ class Robot:
     """
     A driving robot whose lidar measures each ray at its own time.
 
-    stamp_in_sweep is where in the sweep the driver stamps the scan. rf2o's position is true
-    near mid-sweep, so the delay to find is about SWEEP / 2 - stamp_in_sweep.
+    The driver stamps the scan delay seconds before mid-sweep. With sweeping False every ray is
+    measured at mid-sweep, so the delay to find is exactly that. In a real sweep rf2o's position
+    is true when the rays that see walls across the path were measured, not at mid-sweep.
     """
 
-    def __init__(self, stamp_in_sweep):
-        self.stamp_in_sweep = stamp_in_sweep
+    def __init__(self, delay, sweeping):
+        self.stamp_in_sweep = SWEEP / 2 - delay
+        self.sweeping = sweeping
+        self.scan_path = []  # rf2o's (stamp, x)
         self.leg_start = math.inf  # ROS seconds
         self.stopping = False
         self.random = np.random.default_rng(1)
@@ -90,6 +93,7 @@ class Robot:
         self.scan = self.node.create_publisher(LaserScan, '/scan', 10)
         self.joints = self.node.create_publisher(JointState, '/joint_states', 10)
         self.tf = self.node.create_publisher(TFMessage, '/tf', 100)
+        self.node.create_subscription(Odometry, '/scan_odom', self.record, 50)
         self.begin = self.now()
         self.thread = threading.Thread(target=self.run)
         self.thread.start()
@@ -100,6 +104,22 @@ class Robot:
     @staticmethod
     def stamp(t):
         return Time(nanoseconds=int(t * 1e9)).to_msg()
+
+    def record(self, odom):
+        stamp = odom.header.stamp
+        self.scan_path.append((stamp.sec + stamp.nanosec * 1e-9, odom.pose.pose.position.x))
+
+    def rf2o_delay(self):
+        """Return how long after its stamp rf2o's position was true, from the known path."""
+        stamps, x = np.array(self.scan_path).T
+        driving = (stamps > self.leg_start - 0.5) & (stamps < self.leg_start + 6 * LEG)
+        stamps, x = stamps[driving], x[driving]
+
+        def misfit(delay):
+            path = [truth(t + delay - self.leg_start) for t in stamps]
+            terms = np.column_stack([np.ones_like(x), path, stamps - stamps[0]])
+            return np.sum((x - terms @ np.linalg.lstsq(terms, x, rcond=None)[0]) ** 2)
+        return min(np.arange(-0.1, 0.1, 0.00025), key=misfit)
 
     def publish_odom(self, t):
         at = t - self.leg_start
@@ -126,7 +146,7 @@ class Robot:
 
     def publish_scan(self, start):
         """Publish the sweep that began at start; rays are in reverse of measurement order."""
-        fraction = np.arange(RAYS)[::-1] / RAYS
+        fraction = np.arange(RAYS)[::-1] / RAYS if self.sweeping else np.full(RAYS, 0.5)
         x = np.array([truth(start + f * SWEEP - self.leg_start) for f in fraction]) + LIDAR[0]
         y = LIDAR[1]
         bearing = -math.pi + 2 * math.pi / RAYS * np.arange(RAYS) + LIDAR[2]
@@ -173,7 +193,7 @@ class Robot:
 def stack(request, monkeypatch, tmp_path):
     """Run the robot with real rf2o and the default (fix off) EKF, as the launch does."""
     monkeypatch.setenv('ROS_DOMAIN_ID', str(100 + os.getpid() % 97))
-    robot = Robot(request.param)
+    robot = Robot(*request.param)
     starts = [item for name in ('red_start_x', 'red_start_y', 'blue_start_x', 'blue_start_y')
               for item in ('-p', f'{name}:=0.0')]
     commands = [
@@ -208,10 +228,10 @@ def offset(output):
     return float(re.search(r'scan_pose_time_offset_s:=(-?[0-9.]+)', output).group(1))
 
 
-@pytest.mark.parametrize('stack, delay', [
-    (SWEEP / 2 - delay, delay) for delay in (0.0, 0.022, 0.044)],
-    indirect=['stack'], ids=['0ms', '22ms', '44ms'])
-def test_known_sweep_delay_is_measured_live_and_again_from_the_bag(stack, delay, tmp_path):
+@pytest.mark.parametrize('stack', [
+    (0.0, False), (0.022, False), (0.044, False), (0.022, True), (0.044, True)],
+    indirect=True, ids=['0ms', '22ms', '44ms', '22ms-swept', '44ms-swept'])
+def test_known_delay_is_measured_live_and_again_from_the_bag(stack, tmp_path):
     process = subprocess.Popen(tool('--out', tmp_path / 'run', '--timeout', 90),
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines = []
@@ -226,7 +246,14 @@ def test_known_sweep_delay_is_measured_live_and_again_from_the_bag(stack, delay,
     output = ''.join(lines)
     assert 'stamp_from_first_sample true' in output
     assert 'CHECK FIRST: wheels that slip' in output
+    assert 'ONE HEADING: ' in output
     assert 'Still needed: 3 forward, 3 back' in output
+    delay = stack.rf2o_delay()
+    print(f'rf2o against the known path: {delay * 1000:.2f} ms')
+    if stack.sweeping:
+        assert abs(delay - (SWEEP / 2 - stack.stamp_in_sweep)) < SWEEP / 2
+    else:
+        delay = SWEEP / 2 - stack.stamp_in_sweep
     assert offset(output) == pytest.approx(delay, abs=0.005)
     assert set((tmp_path / 'run/result.txt').read_text().splitlines()) <= set(output.splitlines())
 

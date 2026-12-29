@@ -677,7 +677,9 @@ int measure(const Options & options, const std::string & path, Report & report)
   report.line("CHECK FIRST: wheels that slip at each start and slip back at each stop look like a "
     "delay (1 cm at 2.5 m/s reads as 4 ms). Neither the uncertainty nor the replay shows it. "
     "Repeat the test at another speed or on another surface; use the number only if both agree.");
-  report.line("Setting (not applied): scan_pose_time_offset_s:=" + number(offset, 3));
+  report.line("ONE HEADING: rf2o's timing moves several ms with which way the lidar faces the walls. "
+    "Repeat with the robot turned 90, 180 and 270 degrees, and use the mean of the four results.");
+  report.line("This heading's setting (not applied): scan_pose_time_offset_s:=" + number(offset, 3));
   report.line("It holds only while the lidar is stamped by " + describe_mode(mode) +
     ". To use it, add it to AUTO_LAUNCH_ARGS in /etc/thornbots/launch.env and restart the stack.");
   return 0;
