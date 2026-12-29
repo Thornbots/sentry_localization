@@ -257,6 +257,8 @@ def test_known_delay_is_measured_live_and_again_from_the_bag(stack, tmp_path):
     assert offset(output) == pytest.approx(delay, abs=0.005)
     assert set((tmp_path / 'run/result.txt').read_text().splitlines()) <= set(output.splitlines())
 
+    if not stack.sweeping:
+        return  # Replaying takes 45 s and does not depend on the delay; the swept cases do it.
     again = subprocess.run(tool('--bag', tmp_path / 'run/bag', '--out', tmp_path / 'again'),
                            capture_output=True, text=True, timeout=120)
     assert again.returncode == 0, again.stdout + again.stderr
