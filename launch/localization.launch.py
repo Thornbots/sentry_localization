@@ -198,27 +198,11 @@ def generate_launch_description():
         **respawn,
     )
 
-    def late_scan_offset(context):
-        """
-        Return scan_pose_time_offset_s, or None when it is empty.
-
-        The one switch for both halves of the late-scan fix: the restamp here and the EKF's
-        replay in make_ekf. Either alone is worse than neither; see README.md.
-        """
-        text = LaunchConfiguration('scan_pose_time_offset_s').perform(context).strip()
-        if not text:
-            return None
-        value = float(text)
-        if not abs(value) <= 0.2:  # NaN too
-            raise RuntimeError(f'scan_pose_time_offset_s:={text} is not within 0.2 s of zero')
-        return value
-
-    def make_scan_navigation(context):
-        offset = late_scan_offset(context)
-        return [Node(
+    def scan_navigation(selected, **late_scan):
+        return Node(
             package='sentry_localization', executable='passthrough_odom_publisher',
             name='scan_navigation_publisher', output='screen',
-            condition=IfCondition(ekf_selected),
+            condition=IfCondition(PythonExpression([ekf_selected, ' and ', selected])),
             parameters=[{**start_parameters, 'use_sim_time': use_sim_time,
                          'navigation_frame': LaunchConfiguration('odom_frame'),
                          'require_team': ParameterValue(
@@ -227,14 +211,21 @@ def generate_launch_description():
                              LaunchConfiguration('seed_explicit_team'), value_type=str),
                          # A restarted rf2o begins at raw /odom, without its slip corrections.
                          'continue_navigation': ParameterValue(hardware, value_type=bool),
-                         **({} if offset is None else {'stamp_offset_s': offset})}],
+                         **late_scan}],
             remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
                         ('/localization/odom', '/localization/scan_odom'),
                         ('/localization/anchor_odom', '/localization/odom')],
             **respawn,
-        )]
+        )
 
-    scan_navigation_node = OpaqueFunction(function=make_scan_navigation)
+    # One switch for both halves of the late-scan fix: the restamp here and the EKF's replay in
+    # make_ekf, which checks the number. Either alone is worse than neither; see README.md.
+    late_scan_offset = LaunchConfiguration('scan_pose_time_offset_s')
+    scan_navigation_node = scan_navigation(
+        PythonExpression(["not '", late_scan_offset, "'.strip()"]))
+    late_scan_navigation_node = scan_navigation(
+        PythonExpression(["bool('", late_scan_offset, "'.strip())"]),
+        stamp_offset_s=ParameterValue(late_scan_offset, value_type=float))
 
     ekf_input_node = Node(
         package='sentry_localization',
@@ -257,7 +248,11 @@ def generate_launch_description():
             arguments.extend(['--team', context.launch_configurations['seed_explicit_team']])
         # A node-specific file entry, since ekf.yaml's outranks a wildcard (`/**`) override.
         override_files = []
-        if late_scan_offset(context) is not None:
+        late_scan = context.launch_configurations.get('scan_pose_time_offset_s', '').strip()
+        if late_scan:
+            if not abs(float(late_scan)) <= 0.2:  # NaN too
+                raise RuntimeError(
+                    f'scan_pose_time_offset_s:={late_scan} is not within 0.2 s of zero')
             override_files.append(ekf_late_scan_params_file)
         overrides = {}
         if context.launch_configurations.get('ekf_frequency_hz', ''):
@@ -483,6 +478,7 @@ def generate_launch_description():
         odom_frame_arg, load_map_arg, map_file_arg, localization_mode_arg,
         use_rf2o_arg, autosave_map_arg, map_save_dir_arg, map_save_period_s_arg,
         passthrough_odom_node, ekf_input_node, ekf_node,
-        scan_odom_node, scan_navigation_node, map_pose_node, map_autosaver_node,
+        scan_odom_node, scan_navigation_node, late_scan_navigation_node,
+        map_pose_node, map_autosaver_node,
         slam_with_map_container, mapping_with_map_container, slam_no_map_container, amcl_container,
     ])
