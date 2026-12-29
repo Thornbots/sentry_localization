@@ -338,6 +338,13 @@ The grade has to act on the increment, not on publishing. rf2o's pose
 accumulates, so dropping a bad message leaves its error in every later
 one, and the EKF's Mahalanobis gate would lock rf2o out after one jump.
 
+A shove lands within one scan, so it reads 6-10 m/s. Between `max_speed` and
+`max_good_speed` a match counts only if every other check grades it good.
+Raising `max_speed` itself would also let in degraded ones: in replays of
+42,705 robot scans, the one match in that range was a parked robot reading
+6.6 m/s from two scans stamped under 1 ms apart, and it graded degraded
+([sim#201](https://github.com/Thornbots/sim/issues/201)).
+
 Every grade is on `/scan_odom/quality` (`diagnostic_msgs/DiagnosticArray`,
 scan stamp) with the signals as values, whether `confidence_enabled` is on
 or not. With it off, the topic reports what would have happened.
