@@ -135,7 +135,7 @@ TEST_P(KnownDelay, IsRecoveredDespiteWheelScaleErrorAndDrift)
     }
   }
 }
-INSTANTIATE_TEST_SUITE_P(ScanTiming, KnownDelay, testing::Values(0.0, 0.022, 0.044));
+INSTANTIATE_TEST_SUITE_P(ScanTiming, KnownDelay, testing::Values(-0.022, 0.0, 0.022, 0.044));
 
 TEST(ScanTiming, UncertaintyCoversTheError)
 {
@@ -227,6 +227,14 @@ TEST(ScanTiming, RejectsBadRecordings)
   Recording stepped = Drive().record();
   stepped.add_odom({kEpoch, 0, 0, 0, 0});
   expect_rejected(stepped, "stamps went backwards");
+
+  Recording simulated;  // the same good drive, stamped from zero
+  const Recording wall = Drive().record();
+  auto from_zero = [](Pose p) {p.stamp -= kEpoch; return p;};
+  for (const Pose & p : wall.odom) {simulated.add_odom(from_zero(p));}
+  for (const Pose & p : wall.scans) {simulated.add_scan(from_zero(p));}
+  for (const auto & [at, good] : wall.good) {simulated.good[at - kEpoch] = good;}
+  expect_rejected(simulated, "simulation time");
 
   Drive noisy;
   noisy.stamp_jitter = 0.04;

@@ -256,7 +256,7 @@ still needed (three each way; `--legs`), and stops by itself or after `--timeout
   `ekf_node`. The setting is only printed, never applied.
 - **Exit 1, `FAIL`:** a reason and no number. Among them: too few good legs, legs that disagree by
   more than 10 ms, an uncertainty over 5 ms, `/odom` twist at zero, a clock step, an unknown
-  stamp mode, or a replay that is no better with the fix on.
+  stamp mode, simulation-time stamps, or a replay that is no better with the fix on.
 
 The replay runs on its own loopback-only ROS domain (`--domain`, 98), so nothing it publishes can
 reach the robot. For a bag recorded by something else, give `--stamp-mode now` or `first_sample`.
@@ -270,7 +270,8 @@ so rf2o's fallback to wheel motion cannot pull the delay to zero. Legs are fitte
 result is the mean of the two directions' means.
 
 **Limit.** Wheels that slip at every start and slip back at every stop look exactly like a delay:
-1 cm at 2.5 m/s is 4 ms, in both directions. Drive on a floor with grip.
+1 cm at 2.5 m/s is 4 ms, in both directions, and neither the uncertainty nor the replay shows it.
+Drive on a floor with grip, and repeat at another speed or on another surface before using the number.
 
 ## Notes
 

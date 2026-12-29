@@ -369,6 +369,14 @@ int count(const std::vector<Leg> & legs, bool forward)
 Verdict judge(const Recording & recording, const std::vector<Leg> & legs, int per_direction)
 {
   Verdict out;
+  // Simulated clocks start at zero; no wall clock reads before 2001.
+  constexpr int64_t kFirstWallStamp = 1'000'000'000'000'000'000;
+  for (const auto * poses : {&recording.odom, &recording.scans}) {
+    if (!poses->empty() && poses->front().stamp < kFirstWallStamp) {
+      out.problem = "the stamps are simulation time, which says nothing about the lidar";
+      return out;
+    }
+  }
   if (recording.clock_stepped) {
     out.problem = "stamps went backwards: the clock stepped or a node restarted";
     return out;

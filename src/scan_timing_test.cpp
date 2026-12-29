@@ -286,8 +286,8 @@ public:
       }
       const int forward = std::max(0, options_.legs - timing::count(legs, true));
       const int back = std::max(0, options_.legs - timing::count(legs, false));
-      const std::string status = "Still needed: " + std::to_string(forward) + " forward, " + std::to_string(back) +
-        " back";
+      const std::string status = "Still needed: " + std::to_string(forward) + " forward, " +
+        std::to_string(back) + " back";
       if (status != shown) {std::cout << status << std::endl;}
       shown = status;
       if (!forward && !back && announced == legs.size()) {return;}
@@ -674,6 +674,9 @@ int measure(const Options & options, const std::string & path, Report & report)
     report.line(std::string("  fix ") + name + "  forward " + number(value->error[1], 3) +
       " m, back " + number(value->error[0], 3) + " m, worst leg " + number(value->worst, 3) + " m");
   }
+  report.line("CHECK FIRST: wheels that slip at each start and slip back at each stop look like a "
+    "delay (1 cm at 2.5 m/s reads as 4 ms). Neither the uncertainty nor the replay shows it. "
+    "Repeat the test at another speed or on another surface; use the number only if both agree.");
   report.line("Setting (not applied): scan_pose_time_offset_s:=" + number(offset, 3));
   report.line("It holds only while the lidar is stamped by " + describe_mode(mode) +
     ". To use it, add it to AUTO_LAUNCH_ARGS in /etc/thornbots/launch.env and restart the stack.");
@@ -716,6 +719,7 @@ int offline(const Options & options)
   setenv("ROS_DOMAIN_ID", std::to_string(options.domain).c_str(), 1);
   setenv("FASTRTPS_DEFAULT_PROFILES_FILE", (share + "/config/fastdds_no_shm_local.xml").c_str(), 1);
   setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "SYSTEM_DEFAULT", 1);
+  unsetenv("ROS_LOCALHOST_ONLY");  // it would override the range above
   rclcpp::init(0, nullptr);
   Report report(fs::path(options.out) / "result.txt");
   return measure(options, options.bag, report);

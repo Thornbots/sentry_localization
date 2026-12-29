@@ -225,6 +225,7 @@ def test_known_sweep_delay_is_measured_live_and_again_from_the_bag(stack, delay,
     assert process.wait(timeout=10) == 0, ''.join(lines)
     output = ''.join(lines)
     assert 'stamp_from_first_sample true' in output
+    assert 'CHECK FIRST: wheels that slip' in output
     assert 'Still needed: 3 forward, 3 back' in output
     assert offset(output) == pytest.approx(delay, abs=0.005)
     assert set((tmp_path / 'run/result.txt').read_text().splitlines()) <= set(output.splitlines())
