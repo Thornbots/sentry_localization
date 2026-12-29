@@ -41,6 +41,7 @@ def generate_launch_description():
     pkg_share = get_package_share_directory('sentry_localization')
     slam_params_file = os.path.join(pkg_share, 'config', 'slam.yaml')
     ekf_params_file = os.path.join(pkg_share, 'config', 'ekf.yaml')
+    ekf_late_scan_params_file = os.path.join(pkg_share, 'config', 'ekf_late_scan.yaml')
     rf2o_params_file = os.path.join(pkg_share, 'config', 'rf2o.yaml')
     amcl_params_file = os.path.join(pkg_share, 'config', 'amcl.yaml')
 
@@ -197,22 +198,34 @@ def generate_launch_description():
         **respawn,
     )
 
-    scan_navigation_node = Node(
-        package='sentry_localization', executable='passthrough_odom_publisher',
-        name='scan_navigation_publisher', output='screen', condition=IfCondition(ekf_selected),
-        parameters=[{**start_parameters, 'use_sim_time': use_sim_time,
-                     'navigation_frame': LaunchConfiguration('odom_frame'),
-                     'require_team': ParameterValue(
-                         LaunchConfiguration('seed_require_team'), value_type=bool),
-                     'explicit_team': ParameterValue(
-                         LaunchConfiguration('seed_explicit_team'), value_type=str),
-                     # A restarted rf2o begins at raw /odom, without its slip corrections.
-                     'continue_navigation': ParameterValue(hardware, value_type=bool)}],
-        remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
-                    ('/localization/odom', '/localization/scan_odom'),
-                    ('/localization/anchor_odom', '/localization/odom')],
-        **respawn,
-    )
+    def scan_navigation(selected, **late_scan):
+        return Node(
+            package='sentry_localization', executable='passthrough_odom_publisher',
+            name='scan_navigation_publisher', output='screen',
+            condition=IfCondition(PythonExpression([ekf_selected, ' and ', selected])),
+            parameters=[{**start_parameters, 'use_sim_time': use_sim_time,
+                         'navigation_frame': LaunchConfiguration('odom_frame'),
+                         'require_team': ParameterValue(
+                             LaunchConfiguration('seed_require_team'), value_type=bool),
+                         'explicit_team': ParameterValue(
+                             LaunchConfiguration('seed_explicit_team'), value_type=str),
+                         # A restarted rf2o begins at raw /odom, without its slip corrections.
+                         'continue_navigation': ParameterValue(hardware, value_type=bool),
+                         **late_scan}],
+            remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
+                        ('/localization/odom', '/localization/scan_odom'),
+                        ('/localization/anchor_odom', '/localization/odom')],
+            **respawn,
+        )
+
+    # One switch for both halves of the late-scan fix: the restamp here and the EKF's replay in
+    # make_ekf, which checks the number. Either alone is worse than neither; see README.md.
+    late_scan_offset = LaunchConfiguration('scan_pose_time_offset_s')
+    scan_navigation_node = scan_navigation(
+        PythonExpression(["not '", late_scan_offset, "'.strip()"]))
+    late_scan_navigation_node = scan_navigation(
+        PythonExpression(["bool('", late_scan_offset, "'.strip())"]),
+        stamp_offset_s=ParameterValue(late_scan_offset, value_type=float))
 
     ekf_input_node = Node(
         package='sentry_localization',
@@ -235,6 +248,12 @@ def generate_launch_description():
             arguments.extend(['--team', context.launch_configurations['seed_explicit_team']])
         # A node-specific file entry, since ekf.yaml's outranks a wildcard (`/**`) override.
         override_files = []
+        late_scan = context.launch_configurations.get('scan_pose_time_offset_s', '').strip()
+        if late_scan:
+            if not abs(float(late_scan)) <= 0.2:  # NaN too
+                raise RuntimeError(
+                    f'scan_pose_time_offset_s:={late_scan} is not within 0.2 s of zero')
+            override_files.append(ekf_late_scan_params_file)
         overrides = {}
         if context.launch_configurations.get('ekf_frequency_hz', ''):
             overrides['frequency'] = float(context.launch_configurations['ekf_frequency_hz'])
@@ -424,6 +443,12 @@ def generate_launch_description():
         DeclareLaunchArgument('scan_navigation_odom_topic', default_value='/scan_odom',
                               description='rf2o odometry the navigation adapter reads; a '
                                           'lockstep simulation inserts a gate'),
+        DeclareLaunchArgument('scan_pose_time_offset_s', default_value='',
+                              description='Empty (default): the late-scan fix is off. A number '
+                                          'turns on both halves: the EKF replays late rf2o '
+                                          'positions, stamped this many seconds after their '
+                                          "scan stamp. Use scan_timing_test's result for the "
+                                          'lidar stamp mode in use'),
         DeclareLaunchArgument('rf2o_extrinsic_lookahead_s', default_value='',
                               description='Simulation only: rf2o waits for TF this far past '
                                           'each scan stamp (empty keeps 0), so a lockstep '
@@ -453,6 +478,7 @@ def generate_launch_description():
         odom_frame_arg, load_map_arg, map_file_arg, localization_mode_arg,
         use_rf2o_arg, autosave_map_arg, map_save_dir_arg, map_save_period_s_arg,
         passthrough_odom_node, ekf_input_node, ekf_node,
-        scan_odom_node, scan_navigation_node, map_pose_node, map_autosaver_node,
+        scan_odom_node, scan_navigation_node, late_scan_navigation_node,
+        map_pose_node, map_autosaver_node,
         slam_with_map_container, mapping_with_map_container, slam_no_map_container, amcl_container,
     ])

@@ -20,6 +20,7 @@ import rclpy
 from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 
+CONFIG = Path(__file__).parents[1] / 'config'
 START = (-5.25, -3.0)
 ARGUMENTS = [item for name, value in (
     ('red_start_x', START[0]), ('red_start_y', START[1]),
@@ -135,9 +136,11 @@ class Robot:
         rclpy.shutdown()
 
 
-@pytest.fixture
-def robot():
+@pytest.fixture(params=[[], ['--params-file', str(CONFIG / 'ekf_late_scan.yaml')]],
+                ids=['default', 'late_scan'])
+def robot(request):
     robot = Robot()
+    robot.ekf_arguments = request.param
     yield robot
     robot.close()
 
@@ -167,13 +170,12 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
 
 def start_ekf(robot, run_directory, *extra):
     """Start the real gate and ekf_node with the robot's configuration."""
-    config = Path(__file__).parents[1] / 'config/ekf.yaml'
     robot.start('ekf', [
         'seeded_ekf', '--seed-use-sim-time', 'false', '--require-team',
         '--run-directory', str(run_directory), '--red-start-x', str(START[0]),
         '--red-start-y', str(START[1]), '--blue-start-x', '5.25', '--blue-start-y', '-3.0',
-        '--ros-args', '-r', '__node:=ekf_filter_node', '--params-file', str(config),
-        '-r', 'odometry/filtered:=/localization/odom', *extra])
+        '--ros-args', '-r', '__node:=ekf_filter_node', '--params-file', str(CONFIG / 'ekf.yaml'),
+        *robot.ekf_arguments, '-r', 'odometry/filtered:=/localization/odom', *extra])
 
 
 def start_localization(robot, run_directory):

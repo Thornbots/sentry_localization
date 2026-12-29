@@ -98,6 +98,8 @@ Other args:
   (`slam`/`mapping` only).
 - `odom_frame` (default `nav_odom`).
 - `use_sim_time`: set by `auto.launch.py` from `real_hardware`.
+- `scan_pose_time_offset_s` (default empty, off): turns on the
+  [late-scan fix](#configekfyaml) with this measured offset.
 - `autosave_map` (default `false`; `auto.launch.py` passes `real_hardware`):
   under `mapping`, `map_autosaver` saves `map.posegraph/.data`
   (`serialize_map`) and `map.pgm/.yaml` (written from `/map` itself, as
@@ -226,7 +228,7 @@ check, flake8 and pep257 on `launch/`, plus gtest unit tests for
 seed/team-gate and launch checks, the fake-backend `test_save_now` service suite
 (success, validation, output collisions, reset stamps, timeout/busy), the
 `test_autosave` periodic-save suite (interrupted and failed saves), the
-[restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables)
+[restart](#node-failures) suites `test_launch_respawn` (this launch file, stand-in executables, also the late-scan switch)
 and `test_restart_continuity` and `test_amcl_resume` (real nodes killed after moving), and the
 standalone [field-map tests](#saved-map).
 
@@ -490,6 +492,32 @@ The adapter removes that circular dependency: only fixed navigation heading
 and root-frame twist enter `odom0`. `nav_odom` keeps raw odometry's axes;
 the correction TF changes translation only, matching the MCB navigation offset.
 Historical measurements below use the frame names present during those runs.
+
+**Late rf2o positions.** rf2o's position reaches the EKF about 90 ms after its scan
+stamp (median 89-111 ms in the robot bags, worst 1.19 s), when newer wheel samples are already
+fused, so it corrects the current state with an old position and drags it back. The fix has two
+halves, both **off by default** and both switched by one launch argument,
+`scan_pose_time_offset_s`. Empty is off; a number (0 included) turns on:
+
+- [ekf_late_scan.yaml](config/ekf_late_scan.yaml): `smooth_lagged_data` with a 2 s
+  `history_length` rewinds to the measurement's stamp and replays the wheel samples since.
+- The restamp: `scan_navigation_publisher` moves the position's stamp by that many seconds, from
+  the scan stamp to when the pose was true.
+
+Neither is safe alone, so no argument enables only one. Real `ekf_node`, exact inputs, 4 m/s
+cruise, pose true mid-sweep (2026-12-25): -0.093 m with neither, +0.176 m with replay alone,
+-0.085 m with the offset alone, +0.001 m with both. An offset wrong by `d` seconds leaves
+`speed * d` metres of error, so at 4 m/s the fix beats the default only within about 23 ms of the
+true time. `test_late_scan_position` fails without either half, with and without
+`continue_navigation`.
+
+There is no default number because the right one depends on where in the sweep the driver stamps,
+which is not yet checked on the robot
+([workspace #279](https://github.com/Thornbots/thornbots_workspace/issues/279)). rf2o on synthetic
+swept scans stamped at the start of an 88 ms sweep fits truth best 43-51 ms after the stamp, for
+either spin direction. Calculated from the SDK, not measured: today's `now()` stamp falls 16-23 ms
+into the sweep, which would make it 21-28 ms. Measure it, and measure again whenever the driver's
+`stamp_from_first_sample` changes. Simulated rays all share the stamp, so there it is 0.
 
 **Static process covariance.** With velocity scaling enabled, `robot_localization`
 multiplies the pose process covariance by the squared norm of the estimated

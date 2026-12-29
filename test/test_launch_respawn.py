@@ -15,6 +15,7 @@ import subprocess
 import time
 
 import pytest
+import yaml
 
 PACKAGE = Path(__file__).parents[1]
 EXECUTABLES = {
@@ -39,6 +40,7 @@ class Stack:
             # Records each start under the node name launch gave it, then waits.
             executable.write_text(
                 '#!/bin/bash\n[[ "$*" =~ __node:=([a-z0-9_]+) ]]\n'
+                f'printf "%s\\n" "$@" > {self.starts_dir}/${{BASH_REMATCH[1]}}.arguments\n'
                 f'echo $$ >> {self.starts_dir}/${{BASH_REMATCH[1]}}\nexec sleep 300\n')
             executable.chmod(0o755)
             package = name.split('/')[0]
@@ -61,6 +63,16 @@ class Stack:
         """Return the PIDs of every start of one node, oldest first."""
         path = self.starts_dir / name
         return [int(pid) for pid in path.read_text().split()] if path.exists() else []
+
+    def parameters(self, name):
+        """Return the ROS parameters launch gave a node, later files winning."""
+        arguments = (self.starts_dir / f'{name}.arguments').read_text().splitlines()
+        merged = {}
+        for flag, path in zip(arguments, arguments[1:]):
+            if flag == '--params-file':
+                for node in yaml.safe_load(Path(path).read_text()).values():
+                    merged.update(node['ros__parameters'])
+        return merged
 
     def kill(self, name):
         os.kill(self.starts(name)[-1], signal.SIGKILL)
@@ -109,6 +121,31 @@ def test_killed_nodes_restart_without_ending_the_launch(start):
     stack.process.send_signal(signal.SIGINT)
     stack.process.wait(timeout=15)
     assert {len(stack.starts(name)) for name in RESPAWNED} == {2}
+
+
+@pytest.mark.parametrize('use_sim_time', ['false', 'true'])
+@pytest.mark.parametrize('arguments, ekf, scan', [
+    ([], {}, {}),
+    (['scan_pose_time_offset_s:=0.022'],
+     {'smooth_lagged_data': True, 'history_length': 2.0}, {'stamp_offset_s': 0.022}),
+    (['scan_pose_time_offset_s:=0'],
+     {'smooth_lagged_data': True, 'history_length': 2.0}, {'stamp_offset_s': 0.0})])
+def test_one_argument_switches_both_halves_of_the_late_scan_fix(
+        start, use_sim_time, arguments, ekf, scan):
+    stack = start(f'use_sim_time:={use_sim_time}', *arguments)
+    stack.wait(['ekf_filter_node', 'scan_navigation_publisher'], 1)
+    halves = {'smooth_lagged_data', 'history_length', 'stamp_offset_s'}
+    for name, expected in (('ekf_filter_node', ekf), ('scan_navigation_publisher', scan)):
+        given = stack.parameters(name)
+        assert 'use_sim_time' in given
+        assert {key: value for key, value in given.items() if key in halves} == expected
+
+
+@pytest.mark.parametrize('value', ['nan', '22', 'on'])
+def test_a_bad_late_scan_offset_ends_the_launch(start, value):
+    stack = start(f'scan_pose_time_offset_s:={value}')
+    assert stack.process.wait(timeout=30) != 0
+    assert not stack.starts('ekf_filter_node')
 
 
 def test_passthrough_restarts_but_amcl_does_not_resume_on_it(start):

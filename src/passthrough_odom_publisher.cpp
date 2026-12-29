@@ -36,6 +36,9 @@ public:
       declare_parameter("require_team", true),
       declare_parameter("explicit_team", std::string("")))
   {
+    // Seconds from the input's stamp to when its pose was true; see README.md (ekf.yaml).
+    const auto stamp_offset =
+      rclcpp::Duration::from_seconds(declare_parameter("stamp_offset_s", 0.0));
     navigation_frame_ = declare_parameter("navigation_frame", std::string("nav_odom"));
     pub_ = create_publisher<nav_msgs::msg::Odometry>("/localization/odom", 10);
     team_sub_ = create_subscription<dji_serial_bridge::msg::RefSysStatus>(
@@ -52,15 +55,21 @@ public:
           anchor_.add_navigation(*msg);
         });
       sub_ = create_subscription<nav_msgs::msg::Odometry>(
-        "/odom", 10, [this](nav_msgs::msg::Odometry::UniquePtr msg, const rclcpp::MessageInfo & info) {
-          anchored_callback(*msg, info);
+        "/odom", 10, [this, stamp_offset](
+          nav_msgs::msg::Odometry::UniquePtr msg, const rclcpp::MessageInfo & info) {
+          // Age counts from the scan; the anchor looks up navigation when the pose was true.
+          const rclcpp::Time stamp(msg->header.stamp);
+          const double age = (now() - stamp).seconds();
+          msg->header.stamp = stamp + stamp_offset;
+          anchored_callback(*msg, age, info);
         });
       return;
     }
     sub_ = create_subscription<nav_msgs::msg::Odometry>(
-      "/odom", 10, [this](nav_msgs::msg::Odometry::UniquePtr msg) {
-        const auto navigation = offset_.apply(*msg, navigation_frame_);
+      "/odom", 10, [this, stamp_offset](nav_msgs::msg::Odometry::UniquePtr msg) {
+        auto navigation = offset_.apply(*msg, navigation_frame_);
         if (navigation) {
+          navigation->header.stamp = rclcpp::Time(navigation->header.stamp) + stamp_offset;
           pub_->publish(*navigation);
         } else if (offset_.displaced()) {
           RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 15000,
@@ -71,12 +80,12 @@ public:
   }
 
 private:
-  void anchored_callback(const nav_msgs::msg::Odometry & msg, const rclcpp::MessageInfo & info)
+  void anchored_callback(
+    const nav_msgs::msg::Odometry & msg, double age, const rclcpp::MessageInfo & info)
   {
     sentry_localization::ScanAnchor::Source source{};
     const auto & gid = info.get_rmw_message_info().publisher_gid.data;
     std::copy_n(std::begin(gid), std::min(source.size(), std::size(gid)), source.begin());
-    const double age = (now() - rclcpp::Time(msg.header.stamp)).seconds();
     const auto navigation = anchor_.apply(msg, source, navigation_frame_, age);
     if (!navigation) {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 15000,
