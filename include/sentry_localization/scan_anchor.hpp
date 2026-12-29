@@ -52,7 +52,8 @@ public:
   static constexpr double kMaxFirstAge = 0.2;
 
   // Empty until navigation covers a current scan of this source. A starting rf2o queues scans
-  // while it waits for TF, then sends them at once; none of those may set the offset.
+  // while it waits for TF, then sends them at once. The EKF takes each as the position now, so
+  // they would pull a moving robot back.
   std::optional<nav_msgs::msg::Odometry> apply(
     const nav_msgs::msg::Odometry & scan, const Source & source, const std::string & frame,
     double age_s)

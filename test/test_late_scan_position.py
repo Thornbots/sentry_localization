@@ -16,7 +16,6 @@
 
 import os
 from pathlib import Path
-import re
 import subprocess
 import time
 
@@ -34,15 +33,9 @@ REST = 1.5  # s parked first, so the robot path takes its scan offset while stil
 RUN = 6.5  # s
 
 
-def launch_default_offset():
-    """Read the robot default of scan_pose_time_offset_s from the launch file."""
-    text = (PACKAGE / 'launch/localization.launch.py').read_text()
-    return float(re.search(r"== 'true' else '([0-9.]+)'\)\)", text).group(1))
-
-
 @pytest.fixture
 def graph(continue_navigation):
-    """Run the scan adapter and ekf_node as the launch does, in a private DDS domain."""
+    """Run the scan adapter and ekf_node as launch does with the fix on, in a private domain."""
     previous = os.environ.get('ROS_DOMAIN_ID')
     os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
     rclpy.init()
@@ -54,13 +47,14 @@ def graph(continue_navigation):
     processes = [
         subprocess.Popen([
             str(adapter), '--ros-args', *starts, '-p', 'require_team:=false',
-            '-p', f'stamp_offset_s:={launch_default_offset()}',
+            '-p', f'stamp_offset_s:={SWEEP / 2}',
             '-p', f'continue_navigation:={str(continue_navigation).lower()}',
             '-r', '/localization/anchor_odom:=/localization/odom',
             '-r', '/odom:=/scan_odom', '-r', '/localization/odom:=/localization/scan_odom']),
         subprocess.Popen([
             str(ekf), '--ros-args', '-r', '__node:=ekf_filter_node',
             '--params-file', str(PACKAGE / 'config/ekf.yaml'),
+            '--params-file', str(PACKAGE / 'config/ekf_late_scan.yaml'),
             '-r', 'odometry/filtered:=/localization/odom',
             '-p', 'initial_state:=[' + ', '.join(['0.0'] * 15) + ']'])]
     node = rclpy.create_node('late_scan_position_test')
