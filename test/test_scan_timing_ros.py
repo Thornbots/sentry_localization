@@ -246,14 +246,13 @@ def test_known_delay_is_measured_live_and_again_from_the_bag(stack, tmp_path):
     output = ''.join(lines)
     assert 'stamp_from_first_sample true' in output
     assert 'CHECK FIRST: wheels that slip' in output
-    assert 'ONE HEADING: ' in output
+    assert 'ONE HEADING: DO NOT USE this number alone.' in output
     assert 'Still needed: 3 forward, 3 back' in output
-    delay = stack.rf2o_delay()
-    print(f'rf2o against the known path: {delay * 1000:.2f} ms')
+    delay = middle = SWEEP / 2 - stack.stamp_in_sweep
     if stack.sweeping:
-        assert abs(delay - (SWEEP / 2 - stack.stamp_in_sweep)) < SWEEP / 2
-    else:
-        delay = SWEEP / 2 - stack.stamp_in_sweep
+        delay = stack.rf2o_delay()
+        print(f'rf2o against the known path: {delay * 1000:.2f} ms')
+        assert abs(delay - middle) < SWEEP / 2
     assert offset(output) == pytest.approx(delay, abs=0.005)
     assert set((tmp_path / 'run/result.txt').read_text().splitlines()) <= set(output.splitlines())
 
