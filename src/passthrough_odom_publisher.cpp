@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Navigation adds the referee team start to zero-origin, field-aligned odometry.
-// Publish that navigation pose as nav_odom; the raw /odom stream stays untouched.
 #include <algorithm>
 #include <iterator>
 #include <memory>
@@ -36,7 +34,6 @@ public:
       declare_parameter("require_team", true),
       declare_parameter("explicit_team", std::string("")))
   {
-    // Seconds from the input's stamp to when its pose was true; see README.md (ekf.yaml).
     const auto stamp_offset =
       rclcpp::Duration::from_seconds(declare_parameter("stamp_offset_s", 0.0));
     navigation_frame_ = declare_parameter("navigation_frame", std::string("nav_odom"));
@@ -46,9 +43,7 @@ public:
       [this](dji_serial_bridge::msg::RefSysStatus::ConstSharedPtr msg) {
         offset_.observe(msg->robot_id, msg->is_on_blue_team);
       });
-    // Set for rf2o's odometry on the robot: continue the running navigation pose instead of
-    // adding the team start, so neither an rf2o restart nor our own moves it. See ScanAnchor.
-    // The topic has its own name because the launch remaps our output's.
+    // Not /localization/odom: launch remaps that name to this node's output.
     if (declare_parameter("continue_navigation", false)) {
       anchor_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/localization/anchor_odom", 50, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {

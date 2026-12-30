@@ -31,18 +31,18 @@ nav_msgs::msg::Odometry odom(double t, double x, double y = 0.0)
   msg.pose.pose.position.y = y;
   return msg;
 }
-}  // namespace
+}
 
 TEST(ScanAnchor, WithholdsScanPositionUntilNavigationCoversIt)
 {
   ScanAnchor anchor;
   EXPECT_FALSE(anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1));
   anchor.add_navigation(odom(9.95, -5.0));
-  EXPECT_FALSE(anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1));  // navigation is older
+  EXPECT_FALSE(anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1));
   anchor.add_navigation(odom(10.05, -4.8));
   const auto out = anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1);
   ASSERT_TRUE(out);
-  EXPECT_NEAR(out->pose.pose.position.x, -4.9, 1e-9);  // interpolated at the scan stamp
+  EXPECT_NEAR(out->pose.pose.position.x, -4.9, 1e-9);
   EXPECT_EQ(out->header.frame_id, "nav_odom");
   EXPECT_EQ(out->header.stamp, odom(10.0, 0.0).header.stamp);
 }
@@ -52,7 +52,7 @@ TEST(ScanAnchor, HoldsTheOffsetWithoutNavigation)
   ScanAnchor anchor;
   anchor.add_navigation(odom(10.0, -5.0, 1.0));
   ASSERT_TRUE(anchor.apply(odom(10.0, 0.1, 0.2), kFirst, "nav_odom", 0.1));
-  const auto out = anchor.apply(odom(60.0, 3.1, 1.2), kFirst, "nav_odom", 0.1);  // the EKF died
+  const auto out = anchor.apply(odom(60.0, 3.1, 1.2), kFirst, "nav_odom", 0.1);
   ASSERT_TRUE(out);
   EXPECT_NEAR(out->pose.pose.position.x, -2.0, 1e-9);
   EXPECT_NEAR(out->pose.pose.position.y, 2.0, 1e-9);
@@ -63,7 +63,6 @@ TEST(ScanAnchor, RestartedScanOdometryContinuesWhereNavigationIs)
   ScanAnchor anchor;
   anchor.add_navigation(odom(10.0, -5.0));
   ASSERT_TRUE(anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1));
-  // 4 m driven, of which slipping wheels saw 4.6 m. The new rf2o starts at raw /odom.
   anchor.add_navigation(odom(20.0, -1.0));
   const auto out = anchor.apply(odom(20.0, 4.6), kSecond, "nav_odom", 0.1);
   ASSERT_TRUE(out);
@@ -76,7 +75,7 @@ TEST(ScanAnchor, RestartedScanOdometryIsWithheldWhileNavigationIsDown)
   anchor.add_navigation(odom(10.0, -5.0));
   ASSERT_TRUE(anchor.apply(odom(10.0, 0.0), kFirst, "nav_odom", 0.1));
   EXPECT_FALSE(anchor.apply(odom(20.0, 4.6), kSecond, "nav_odom", 0.1));
-  anchor.add_navigation(odom(21.0, -1.0));  // navigation is back: do not bridge the outage
+  anchor.add_navigation(odom(21.0, -1.0));
   EXPECT_FALSE(anchor.apply(odom(20.9, 4.6), kSecond, "nav_odom", 0.1));
   anchor.add_navigation(odom(21.03, -1.0));
   EXPECT_TRUE(anchor.apply(odom(21.02, 4.6), kSecond, "nav_odom", 0.1));
@@ -91,7 +90,7 @@ TEST(ScanAnchor, SkipsTheBacklogOfAStartingScanSource)
   const auto out = anchor.apply(odom(10.9, 0.75), kFirst, "nav_odom", 0.1);
   ASSERT_TRUE(out);
   EXPECT_NEAR(out->pose.pose.position.x, 1.35, 1e-9);
-  EXPECT_TRUE(anchor.apply(odom(10.95, 0.825), kFirst, "nav_odom", 0.6));  // known by now
+  EXPECT_TRUE(anchor.apply(odom(10.95, 0.825), kFirst, "nav_odom", 0.6));
 }
 
 TEST(ScanAnchor, IgnoresNonfinitePositions)

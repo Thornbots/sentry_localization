@@ -20,13 +20,11 @@ import time
 WAIT_SECONDS = 15.0
 MAX_AGE_SECONDS = 0.5
 MAX_START_METRES = 0.3
-# x/y variance of the position handed to a restarted EKF (m^2). It lags a moving robot until
-# the next scan position, so this is above mcb_relay's limit (0.35 m std-dev) until then.
+# m^2; above mcb_relay's limit (0.35 m std-dev), so this lagging position corrects nothing.
 RESTART_VARIANCE = 0.25
 
 
 def initial_state(message, now_ns):
-    """Reject unstamped, stale, future or nonfinite raw positions."""
     stamp = message.header.stamp
     stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
     age_ns = now_ns - stamp_ns
@@ -39,14 +37,6 @@ def initial_state(message, now_ns):
 
 def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_only=False, *, starts,
                   resident=False):
-    """
-    Wait on ROS time freshness with a monotonic wall-time deadline.
-
-    Fresh raw odometry too far from zero cannot be placed on the field, so it never seeds.
-    It lifts the deadline instead: exiting would stop the whole robot, CV included, and a
-    restart cannot move raw zero. Navigation stays unavailable, with an error every 15 s.
-    A resident gate (robot) treats missing odometry the same way: it reports and keeps waiting.
-    """
     import rclpy
     from nav_msgs.msg import Odometry
     from rclpy.parameter import Parameter
@@ -58,7 +48,7 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
     seed = None
     team = None if require_team or explicit_team is None else explicit_team == 'blue'
     team_since_ns = None
-    displaced_error_at = None  # wall time of the next displaced error; None until displaced
+    displaced_error_at = None
 
     def report_displaced(distance):
         nonlocal displaced_error_at
@@ -99,7 +89,6 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
                 candidate[1] += start_y
             seed = candidate
 
-    # Volatile, best effort accepts both reliable and best-effort raw publishers.
     subscription = node.create_subscription(Odometry, '/odom', receive, qos_profile_sensor_data)
     team_subscription = None
     if require_team:
@@ -123,7 +112,6 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
             if remaining <= 0:
                 raise TimeoutError(f'No {requirement} within 15 s; EKF was not started')
             rclpy.spin_once(node, timeout_sec=min(0.1, remaining))
-        # ROS shut down before the seed: a stop request, not a failure.
         return seed
     except KeyboardInterrupt:
         return None
@@ -139,15 +127,6 @@ def wait_for_seed(use_sim_time, require_team=False, explicit_team=None, team_onl
 
 
 def resume_navigation(child, stopping, use_sim_time):
-    """
-    Give a restarted EKF the current position, then let it publish.
-
-    Wheel slip makes raw /odom useless after the robot has moved, even near zero. The scan
-    adapter kept its field offset while the EKF was dead, so /localization/scan_odom still
-    continues the old navigation pose. The EKF starts disabled, so it publishes nothing until
-    it has acknowledged that position. Its inputs can connect seconds later, so every scan
-    refreshes the position until the EKF is seen publishing. No scan position, no navigation.
-    """
     import rclpy
     from nav_msgs.msg import Odometry
     from rclpy.parameter import Parameter
@@ -183,7 +162,7 @@ def resume_navigation(child, stopping, use_sim_time):
         call.pose.header.frame_id = message.header.frame_id
         call.pose.pose.pose.position.x = position[0] + age * velocity.twist.twist.linear.x
         call.pose.pose.pose.position.y = position[1] + age * velocity.twist.twist.linear.y
-        call.pose.pose.pose.orientation.w = 1.0  # root never turns
+        call.pose.pose.pose.orientation.w = 1.0
         call.pose.pose.covariance[0] = call.pose.pose.covariance[7] = RESTART_VARIANCE
         for index in (14, 21, 28, 35):
             call.pose.pose.covariance[index] = 1e-6
@@ -212,7 +191,7 @@ def resume_navigation(child, stopping, use_sim_time):
                 request = enable.call_async(Empty.Request()) if enabling else None
                 requested_at = time.monotonic()
             elif request is not None and time.monotonic() - requested_at > 1.0:
-                request = None  # unanswered, for example by the old EKF as it exited
+                request = None
                 enabling = False
             if time.monotonic() >= deadline:
                 deadline = time.monotonic() + WAIT_SECONDS
@@ -226,11 +205,6 @@ def resume_navigation(child, stopping, use_sim_time):
 
 
 def mark_once_published(child, stopping, use_sim_time, backend, marker):
-    """
-    Create the marker when the child publishes its first output.
-
-    A child that dies before that never held a position, so its successor starts afresh.
-    """
     import rclpy
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from nav_msgs.msg import Odometry
@@ -243,7 +217,6 @@ def mark_once_published(child, stopping, use_sim_time, backend, marker):
         Parameter('use_sim_time', value=use_sim_time)])
     published = []
     if backend == 'amcl':
-        # AMCL publishes rarely while parked, but retains its last pose.
         node.create_subscription(
             PoseWithCovarianceStamped, '/amcl_pose', published.append,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -264,12 +237,6 @@ def mark_once_published(child, stopping, use_sim_time, backend, marker):
 
 
 def last_correction(use_sim_time):
-    """
-    Return parameters that resume AMCL from the last map->nav_odom it produced.
-
-    map_pose_publisher retains it. The backend judges its age at its first scan, and without
-    one starts no filter, so this only waits long enough to receive a retained message.
-    """
     import rclpy
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from rclpy.parameter import Parameter
@@ -312,24 +279,15 @@ def last_correction(use_sim_time):
 
 
 def run_supervised(command, while_starting=None):
-    """
-    Run the EKF or backend as a child and forward stop signals to it.
-
-    while_starting(child, stopping) runs once signals are forwarded.
-
-    robot_localization's ekf_node, if stopped while it still logs "Waiting for
-    clock to start...", leaves that loop and creates a publisher on the shut-down
-    context, which throws and aborts it (a startup race in robot_localization).
-    That abort during a requested stop is absorbed here: its core dump is
-    suppressed and this wrapper exits 0. Any other exit status is passed through.
-    """
+    # ekf_node aborts if stopped while it still waits for /clock (robot_localization startup race).
+    # That abort during a requested stop counts as a clean exit; every other status passes through.
     import ctypes
     import resource
     import signal
     import subprocess
 
     def own_death_signal():
-        # The child must not outlive a wrapper that was killed outright.
+        # PR_SET_PDEATHSIG: the child must not outlive a killed wrapper.
         ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGINT)
 
     child = subprocess.Popen(command, preexec_fn=own_death_signal)
@@ -352,14 +310,13 @@ def run_supervised(command, while_starting=None):
         print('seeded_ekf: the child aborted while being stopped before its clock started '
               '(robot_localization startup race); treating the stop as clean', file=sys.stderr)
         return 0
-    if code < 0:  # die the way the child did, as exec would have
+    if code < 0:
         signal.signal(-code, signal.SIG_DFL)
         os.kill(os.getpid(), -code)
     return code
 
 
 def main(argv=None):
-    """Preserve launch's EKF parameters/remaps, overriding only initial_state."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seed-use-sim-time', choices=['true', 'false'], required=True)
     parser.add_argument('--require-team', action='store_true')
@@ -433,7 +390,7 @@ def main(argv=None):
                 command.extend(['-p', 'disabled_at_startup:=true'])
                 return run_supervised(command, lambda child, stopping: resume_navigation(
                     child, stopping, options.seed_use_sim_time == 'true'))
-        if seeded and options.backend != 'slam':  # slam is never respawned
+        if seeded and options.backend != 'slam':
             return run_supervised(command, lambda child, stopping: mark_once_published(
                 child, stopping, options.seed_use_sim_time == 'true', options.backend, seeded))
         return run_supervised(command)

@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Interrupt the installed saver's periodic pose-graph save; the last one must survive."""
-
 import os
 from pathlib import Path
 import subprocess
@@ -27,7 +25,6 @@ from slam_toolbox.srv import SerializePoseGraph
 
 @pytest.fixture
 def autosaver(tmp_path):
-    """Run periodic saves against a backend that writes like slam_toolbox: in place."""
     previous = os.environ.get('ROS_DOMAIN_ID')
     os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
     rclpy.init()
@@ -40,13 +37,13 @@ def autosaver(tmp_path):
         count = len(calls)
         graph, data = (Path(request.filename + suffix) for suffix in ('.posegraph', '.data'))
         response.result = 0
-        if behavior['mode'] == 'cut':  # power lost partway through the first file
+        if behavior['mode'] == 'cut':
             graph.write_bytes(b'')
             process.kill()
             process.wait()
             return response
         graph.write_bytes(b'graph %d' % count)
-        if behavior['mode'] == 'half':  # reports success without the second file
+        if behavior['mode'] == 'half':
             return response
         data.write_bytes(b'data %d' % count)
         response.result = 1 if behavior['mode'] == 'error' else 0
@@ -67,7 +64,6 @@ def autosaver(tmp_path):
             rclpy.spin_once(node, timeout_sec=0.02)
 
     def saved():
-        """Read the pair as load_map:=true map_file:=<dir>/map would."""
         run, = tmp_path.iterdir()
         pair = [run / 'map.posegraph', run / 'map.data']
         return [path.read_bytes() for path in pair] if all(p.exists() for p in pair) else None
@@ -92,7 +88,6 @@ def autosaver(tmp_path):
 
 
 def matched(pair):
-    """Return the save number of a graph and data written by the same call."""
     graph, data = (part.split() for part in pair)
     assert (graph[0], data[0]) == (b'graph', b'data')
     assert graph[1] == data[1]
@@ -100,16 +95,14 @@ def matched(pair):
 
 
 def test_each_save_replaces_the_pair_and_drops_the_old_one(autosaver, tmp_path):
-    """The newest complete pair is at map.*, and old graphs do not pile up."""
     _, calls, wait, saved = autosaver
     wait(lambda: len(calls) >= 4)
     assert matched(saved()) >= 3
     run, = tmp_path.iterdir()
-    assert len(list(run.glob('.graph-*'))) <= 3  # published, in progress, being replaced
+    assert len(list(run.glob('.graph-*'))) <= 3
 
 
 def test_power_cut_during_a_save_keeps_the_previous_pair(autosaver):
-    """A graph truncated mid-write is never the one load_map reads."""
     behavior, calls, wait, saved = autosaver
     wait(lambda: len(calls) >= 2)
     behavior['mode'] = 'cut'
@@ -119,7 +112,6 @@ def test_power_cut_during_a_save_keeps_the_previous_pair(autosaver):
 
 @pytest.mark.parametrize('mode', ['half', 'error'])
 def test_failed_save_keeps_the_previous_pair_and_recovers(autosaver, mode):
-    """A failed or incomplete serialization publishes nothing; the next good one does."""
     behavior, calls, wait, saved = autosaver
     wait(lambda: len(calls) >= 2)
     good = len(calls)

@@ -19,8 +19,6 @@
 
 namespace sentry_localization
 {
-// Only yaw and root-frame vx/vy are fused; raw position never enters the EKF.
-// Navigation axes share raw heading, so this fixed-heading measurement needs no TF.
 inline nav_msgs::msg::Odometry ekf_input(
   const nav_msgs::msg::Odometry & raw, const std::string & navigation_frame)
 {
@@ -33,5 +31,5 @@ inline nav_msgs::msg::Odometry ekf_input(
   out.twist = raw.twist;
   return out;
 }
-}  // namespace sentry_localization
-#endif  // SENTRY_LOCALIZATION__EKF_INPUT_HPP_
+}
+#endif

@@ -27,7 +27,6 @@ struct TeamStarts
   double red_x, red_y, blue_x, blue_y;
 };
 
-// Latch the first valid referee team for this run; never guess from a zero ID.
 class NavigationOffset
 {
 public:
@@ -78,7 +77,6 @@ public:
     return out;
   }
 
-  // The last finite pose was withheld for being too far from odometry zero.
   bool displaced() const {return displaced_;}
 
 private:
@@ -89,5 +87,5 @@ private:
   std::optional<double> start_x_;
   double start_y_{0.0};
 };
-}  // namespace sentry_localization
-#endif  // SENTRY_LOCALIZATION__NAVIGATION_OFFSET_HPP_
+}
+#endif

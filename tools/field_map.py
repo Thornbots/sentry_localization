@@ -25,7 +25,6 @@ SLICE_TOLERANCE_M = 1e-7
 
 
 def validate_metadata(meta):
-    """Require trinary, unrotated metadata that decodes our three intensities safely."""
     if meta.get('mode', 'trinary') != 'trinary' or meta.get('negate', 0) != 0:
         raise ValueError('expected trinary, non-negated map metadata')
     origin = np.asarray(meta['origin'], dtype=float)
@@ -41,7 +40,6 @@ def validate_metadata(meta):
 
 
 def pose(element):
-    """SDF parent-relative xyz/rpy to a homogeneous transform."""
     value = element.find('pose')
     if value is not None and value.get('relative_to'):
         raise ValueError('relative_to poses are unsupported')
@@ -59,7 +57,6 @@ def pose(element):
 
 
 def load_stl(path):
-    """Read binary STL vertices, checking the declared byte count."""
     data = Path(path).read_bytes()
     if len(data) < 84:
         raise ValueError('truncated STL')
@@ -74,7 +71,7 @@ def load_stl(path):
 
 
 def load_world_triangles(world):
-    """Load the same field collisions and parent transforms as combat::load_field."""
+    # Must load the same collisions as sim's combat::load_field.
     world = Path(world).resolve()
     model = ET.parse(world).find('./world/model')  # the field is the world's first model
     if model is None:
@@ -103,7 +100,6 @@ def load_world_triangles(world):
 
 
 def slice_segments(triangle, z, tolerance=SLICE_TOLERANCE_M):
-    """Intersect using metre tolerance; coplanar faces emit edges, tangencies emit none."""
     if not np.isfinite(tolerance) or tolerance <= 0:
         raise ValueError('expected positive finite slice tolerance')
     triangle = np.asarray(sorted(map(tuple, triangle)), dtype=float)
@@ -130,7 +126,7 @@ def slice_segments(triangle, z, tolerance=SLICE_TOLERANCE_M):
 
 
 def slice_cells(tris, z, res, origin, shape):
-    """Sample intersection segments at res/4; row zero is lowest world y."""
+    # Row 0 is the lowest y.
     height, width = shape
     grid = np.zeros(shape, bool)
     for triangle in tris:
@@ -145,7 +141,6 @@ def slice_cells(tris, z, res, origin, shape):
 
 
 def rasterize(tris, z, res, origin, shape, grow=1, seed=(0.0, 0.0)):
-    """Keep interior-facing surfaces; unobserved enclosed/exterior cells stay unknown."""
     if res <= 0 or grow < 0 or not np.isfinite([z, res, *origin, *seed]).all():
         raise ValueError('invalid raster parameters')
     geom = slice_cells(tris, z, res, origin, shape)

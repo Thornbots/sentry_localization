@@ -74,7 +74,7 @@ bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
     pose_t >= backend_t && pose_t - backend_t <= max_age_s &&
     std::isfinite(a) && std::isfinite(b) && std::isfinite(d) &&
     std::isfinite(cov[1][0]) && std::abs(b - cov[1][0]) < 1e-9 &&
-    // AMCL's zero-spread prior can have roundoff near -1e-12 m^2.
+    // AMCL's zero-spread prior rounds to about -1e-12 m^2.
     .5 * (a + d - std::hypot(a - d, 2*b)) >= -1e-9 &&
     std::isfinite(yaw_var) && yaw_var >= -1e-9;
 }
@@ -83,7 +83,6 @@ Cov6 rotate_pose_cov(const Cov6 & cov, double yaw)
 {
   const double c = std::cos(yaw), s = std::sin(yaw);
   Cov6 out = cov;
-  // x/y and roll/pitch: rotate the rows, then the columns.
   for (const int a : {0, 3}) {
     for (int col = 0; col < 6; ++col) {
       const double u = out[6 * a + col], v = out[6 * (a + 1) + col];
@@ -101,4 +100,4 @@ Cov6 rotate_pose_cov(const Cov6 & cov, double yaw)
   return out;
 }
 
-}  // namespace sentry_localization
+}

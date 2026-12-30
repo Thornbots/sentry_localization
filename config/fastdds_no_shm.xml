@@ -1,21 +1,4 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<!--
-UDP-only transport profile (no shared-memory transport). passthrough_odom_publisher
-hangs in rcl_node_init -> FastDDS SharedMemTransport::CreateInputChannelResource
-on startup once /dev/shm accumulates many stale fastrtps_* segments from prior
-SIGKILLed runs; the hang happens before rclpy.spin() even starts, so
-SIGINT/SIGTERM are never handled. Same fix and same root cause as
-thornbots_pkg/config/fastdds_udp_only.xml (its high-level publishers);
-kept as this package's own copy rather than reaching into thornbots_pkg's share
-dir, since it's a small static file and this package has no other dependency
-on thornbots_pkg. Applied to just this node via FASTRTPS_DEFAULT_PROFILES_FILE
-in localization.launch.py.
-
-This file lists no initial peers, so it never sent to the robots' Tailscale
-addresses; it is the remote_dds:=true profile. With remote_dds off (the default)
-fastdds_no_shm_local.xml is used instead: loopback only, because the
-default multicast would still announce on every interface.
--->
 <dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
     <profiles>
         <transport_descriptors>

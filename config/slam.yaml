@@ -1,7 +1,6 @@
 slam_toolbox:
   ros__parameters:
 
-    # Plugin params
     solver_plugin: solver_plugins::CeresSolver
     ceres_linear_solver: SPARSE_NORMAL_CHOLESKY
     ceres_preconditioner: SCHUR_JACOBI
@@ -9,12 +8,9 @@ slam_toolbox:
     ceres_dogleg_type: TRADITIONAL_DOGLEG
     ceres_loss_function: None
 
-    # ROS Parameters
-    # Karto caches scan->base once. The head moves relative to root, so use
-    # lidar as the tracking base and carry head motion in nav_odom->lidar TF.
-    # AMCL/rf2o and the public navigation pose continue to use root.
     odom_frame: nav_odom
     map_frame: map
+    # Not root: slam_toolbox caches this mount once, and the lidar turns with the head.
     base_frame: lidar
     scan_topic: /scan
     use_map_saver: true
@@ -22,35 +18,21 @@ slam_toolbox:
 
     debug_logging: false
     throttle_scans: 1
-    transform_publish_period: 0.02 #if 0 never publishes odometry
+    transform_publish_period: 0.02
     map_update_interval: 5.0
     resolution: 0.05
-    min_laser_range: 0.15 # margin over the A2M8's 0.05 m minimum; see README Notes
-    max_laser_range: 12.0 # matches RPLIDAR A2M8 max range
-    # Was 0.5 -- raised to 1.0 (fewer, higher-baseline scan matches during
-    # fast cornering) after measuring lowering it to 0.1 made
-    # drift_correction measurably worse (0.89m vs ~0.55m); more-frequent
-    # matches with tiny baseline motion between them were noisier, not
-    # better. See README.md Notes.
+    min_laser_range: 0.15 # m; not the A2M8's 0.05: the self-filter may miss close body returns.
+    max_laser_range: 12.0
+    # s; 0.1 matches over too little motion and is much less accurate.
     minimum_time_interval: 1.0
-    transform_timeout: 1.0 # was 0.2: too tight for the current TF tree (12
-                           # frames, including the suspension chain), which
-                           # was causing every scan to get dropped
-                           # ("message filter queue full") even though the
-                           # transforms themselves were fine, just not
-                           # ready within the old tolerance
+    transform_timeout: 1.0 # s; 0.2 dropped every scan ("message filter queue full")
     tf_buffer_duration: 30.
-    stack_size_to_use: 40000000 #// program needs a larger stack size to serialize large maps
+    stack_size_to_use: 40000000
     enable_interactive_mode: true
 
-    # General Parameters
     use_scan_matching: true
     use_scan_barycenter: true
-    # minimum_travel_distance: 0.1 (was 0.5) -- 0.5m let sudden position
-    # jerks (wheel slip, collisions) go unnoticed by slam_toolbox when the
-    # robot was stationary/slow, since wheel odometry can't see them.
-    # Heading now measures lidar/head rotation, including a parked head sweep.
-    # See README.md Notes for the rigid-mount requirement.
+    # m; at 0.5 a bump while parked goes unnoticed, since wheel odometry misses it.
     minimum_travel_distance: 0.1
     minimum_travel_heading: 0.05
     scan_buffer_size: 10
@@ -64,22 +46,15 @@ slam_toolbox:
     loop_match_minimum_response_coarse: 0.35
     loop_match_minimum_response_fine: 0.45
 
-    # Correlation Parameters - Correlation Parameters
-    # Widened from 0.5 (stock default): with odom_slip_ratio=0.25 on the
-    # 3m cornering loop, raw odom can be off from true pose by up to
-    # ~0.53m at the far corners (see README.md Notes, 2026-07-26 entries),
-    # which exceeds a 0.5m (+-0.25m) search radius -- the matcher couldn't
-    # even see the true alignment to consider it. 2.5 gives +-1.25m radius.
+    # m; 0.5 cannot reach the true pose after wheel slip.
     correlation_search_space_dimension: 2.5
     correlation_search_space_resolution: 0.01
     correlation_search_space_smear_deviation: 0.1
 
-    # Correlation Parameters - Loop Closure Parameters
     loop_search_space_dimension: 8.0
     loop_search_space_resolution: 0.05
     loop_search_space_smear_deviation: 0.03
 
-    # Scan Matcher Parameters
     distance_variance_penalty: 0.5
     angle_variance_penalty: 1.0
 

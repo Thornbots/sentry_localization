@@ -41,18 +41,6 @@
 #include "tf2_geometry_msgs/tf2_geometry_msgs.hpp"
 #include "tf2_ros/buffer.h"
 
-// nav2_amcl caches each scan frame's base->laser x/y at its first scan. Our
-// lidar rides the head, about 0.22 m off root's yaw axis, so refresh that
-// mount from TF at every scan stamp before AMCL's own callback. AMCL already
-// re-reads the mount yaw per scan. See README.md (config/amcl.yaml).
-//
-// Lockstep simulation only (`scan_result_topic`): one result per scan, stamped
-// with it: the pose AMCL published for that scan, or an empty frame_id for none.
-// `refresh_after_s` replaces the nomotion service with a scan-keyed refresh, and
-// `start_at_s` starts the filter from `start_pose` at that scan with `pf_seed`.
-//
-// Robot only (`resume`): this process replaces one that died, so the team start is wrong.
-// The first scan starts the filter from the last good map->nav_odom, or nothing does.
 class TrackedMountAmcl : public nav2_amcl::AmclNode
 {
 public:
@@ -75,12 +63,6 @@ public:
       throw std::invalid_argument("start_at_s needs start_pose and start_cov as [x, y, yaw]");
     }
     if (topic.empty()) {return;}
-    // Plain publisher and subscription, not the message filter: every scan is answered
-    // once, in stamp order, inactive or not, when TF covers it (retried on a wall timer).
-    // Reliable and transient-local (the sim latches /scan): map_pose_publisher holds a tick
-    // for each scan's answer, so a scan dropped here or sent before discovery matched
-    // would stop the lockstep sim. Answers are latched too: latched scans are answered at
-    // once, before discovery has matched that subscriber.
     result_pub_ = rclcpp::create_publisher<Pose>(
       get_node_topics_interface(), topic, rclcpp::QoS(100).reliable().transient_local());
     scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
@@ -148,7 +130,7 @@ private:
       if (!skip && !tf_buffer_->canTransform(odom_frame_id_, scan->header.frame_id,
           tf2_ros::fromMsg(stamp + rclcpp::Duration::from_seconds(tf_lookahead_s_))))
       {
-        return;  // TF at the scan comes with a later EKF output
+        return;
       }
       queue_.pop_front();
       if (skip) {
@@ -186,8 +168,6 @@ private:
     publish_result(scan->header.stamp, after != before && after == scan->header.stamp);
   }
 
-  // The same particles at the same scan every run, whenever activation and the wall-timed
-  // /initialpose happened; later /initialpose messages are ignored.
   void start(const rclcpp::Time & stamp)
   {
     // Not pf_init: its Gaussian reseeds drand48 from a count of earlier /initialpose.
@@ -207,8 +187,6 @@ private:
     }
   }
 
-  // Start from the last good correction and the navigation pose at this scan, so neither
-  // the time this process took to start nor driving meanwhile matters.
   bool resume(const rclcpp::Time & stamp)
   {
     const double age = (stamp.nanoseconds() - resume_stamp_ns_) * 1e-9;
@@ -257,8 +235,7 @@ private:
   void process(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
   {
     if (result_pub_ && frame_to_laser_.count(scan->header.frame_id) == 0) {
-      // AMCL registers a laser from latest TF; register it here so its first scan's
-      // mount comes from the scan stamp too.
+      // AMCL would register the laser from latest TF, not at the scan stamp.
       int index = 0;
       geometry_msgs::msg::PoseStamped laser_pose;
       if (!addNewScanner(index, scan, scan->header.frame_id, laser_pose)) {return;}
@@ -301,10 +278,6 @@ private:
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
 };
 
-// A new mapping session starts at map zero even when nav_odom is field-offset.
-// Saved graphs keep slam_toolbox's existing map_start_pose registration, where the pose
-// is base_frame's (the lidar). `start_pose_frame` says it is that frame's instead: the
-// team start is root's, and the lidar turns with the head, so the first scan converts it.
 class ZeroOriginSlam : public slam_toolbox::AsynchronousSlamToolbox
 {
 public:
@@ -351,8 +324,6 @@ private:
   std::string start_pose_frame_;
 };
 
-// Static composition keeps lifecycle services local and libraries loaded until exit.
-// Each node has its own executor; see README.md.
 class Backend
 {
 public:
@@ -373,7 +344,7 @@ public:
   template<typename NodeT>
   void add(const std::string & name)
   {
-    // Local name remaps override the process name; YAML retains its node-name scopes.
+    // Overrides launch's process-wide __node remap.
     auto options = rclcpp::NodeOptions().arguments({"--ros-args", "-r", "__node:=" + name});
     rclcpp_components::NodeFactoryTemplate<NodeT> factory;
     auto node = factory.create_node_instance(options);

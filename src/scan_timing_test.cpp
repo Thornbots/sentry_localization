@@ -11,10 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-// Measures scan_pose_time_offset_s from an operator-driven run or a saved bag, then replays the
-// bag through the real scan adapter and EKF with the fix off and on. Never commands motion: live,
-// it only subscribes and reads one lidar parameter; the replay publishes on a ROS domain of its
-// own. It suggests the setting and changes nothing. See README.md, "Scan timing test".
 
 #include <fcntl.h>
 #include <signal.h>
@@ -161,7 +157,6 @@ Pose pose(const Odometry & m)
     m.twist.twist.linear.x, m.twist.twist.linear.y};
 }
 
-// Same code for a live message and one read from a bag.
 void ingest(
   Recording & recording, const std::string & topic, const rclcpp::SerializedMessage & data,
   int64_t received)
@@ -196,8 +191,6 @@ std::string describe_mode(const std::string & mode)
          "the sweep's first sample (stamp_from_first_sample true)";
 }
 
-// ---- Live ------------------------------------------------------------------
-
 class Recorder : public rclcpp::Node
 {
 public:
@@ -205,14 +198,12 @@ public:
   : Node("scan_timing_test"), options_(options),
     lidar_(std::make_shared<rclcpp::AsyncParametersClient>(this, "/sllidar_node")) {}
 
-  // Returns the lidar's stamp mode, from the node or else --stamp-mode.
   std::string stamp_mode(rclcpp::Executor & executor)
   {
     std::string read;
     if (lidar_->wait_for_service(3s)) {
       auto future = lidar_->get_parameters({"stamp_from_first_sample"});
       if (executor.spin_until_future_complete(future, 3s) == rclcpp::FutureReturnCode::SUCCESS) {
-        // Drivers without the parameter only know now().
         const auto values = future.get();
         const bool set = !values.empty() &&
           values[0].get_type() == rclcpp::ParameterType::PARAMETER_BOOL;
@@ -315,19 +306,17 @@ private:
   std::vector<rclcpp::GenericSubscription::SharedPtr> subscriptions_;
 };
 
-// ---- Bag -------------------------------------------------------------------
-
 struct Event
 {
   int64_t received;
-  bool scan;  // else /odom
+  bool scan;
   Odometry message;
 };
 
 struct Bag
 {
   Recording recording;
-  std::vector<Event> events;  // /odom and /scan_odom as received
+  std::vector<Event> events;
   std::string mode;
 };
 
@@ -355,8 +344,6 @@ Bag load(const std::string & path)
     [](const Event & a, const Event & b) {return a.received < b.received;});
   return bag;
 }
-
-// ---- Replay ----------------------------------------------------------------
 
 class Child
 {
@@ -429,8 +416,7 @@ public:
     }
   }
 
-  // Plays the events at their recorded spacing and delay; returns the EKF's output, on the
-  // recording's clock. offset turns the fix on, exactly as localization.launch.py does.
+  // Must turn the fix on exactly as localization.launch.py does.
   std::vector<Pose> run(
     rclcpp::Executor & executor, const std::vector<Event> & events, const double * offset,
     const fs::path & logs)
@@ -458,8 +444,8 @@ public:
       adapter.insert(adapter.end(), {"-p", "stamp_offset_s:=" + number(*offset, 6)});
       ekf.insert(ekf.end(), {"--params-file", config + "ekf_late_scan.yaml"});
     }
-    // The previous run's nodes must be gone, or they would count as this run's.
-    const auto cleared = std::chrono::steady_clock::now() + 25s;  // past DDS's 20 s lease
+    // Leftover nodes would count as this run's; DDS drops them after its 20 s lease.
+    const auto cleared = std::chrono::steady_clock::now() + 25s;
     while (odom_->get_subscription_count() || scan_->get_subscription_count() ||
       fused_->get_publisher_count())
     {
@@ -522,8 +508,6 @@ private:
   rclcpp::Subscription<Odometry>::SharedPtr fused_;
 };
 
-// The counted legs' stretch of the bag, after 3 s parked for the filter to settle and the
-// adapter to take its scan offset.
 std::vector<Event> stretch(const Bag & bag, const std::vector<Leg> & legs)
 {
   const int64_t base = bag.recording.odom.front().stamp;
@@ -583,9 +567,6 @@ Score score(const Bag & bag, const std::vector<Leg> & legs, const std::vector<Po
   return out;
 }
 
-// ---- Result ----------------------------------------------------------------
-
-// Prints to the terminal and to result.txt.
 class Report
 {
 public:
@@ -643,7 +624,6 @@ int measure(const Options & options, const std::string & path, Report & report)
   const Verdict verdict = timing::judge(recording, legs, options.legs);
   if (!verdict.problem.empty()) {return fail(report, verdict.problem);}
 
-  // The setting is given to 1 ms, so replay with that value.
   const double offset = std::round(verdict.offset * 1e3) / 1e3;
   const auto events = stretch(bag, legs);
   std::cout << "Replaying the legs with the fix off, then on (" <<
@@ -686,8 +666,7 @@ int measure(const Options & options, const std::string & path, Report & report)
   return 0;
 }
 
-// Records, then replaces this process with an offline run on the new bag: Fast DDS reads its
-// profile once per process, and the replay needs its own.
+// exec, not a call: Fast DDS reads its profile once per process, and the replay needs its own.
 int live(const Options & options, char * self)
 {
   const std::string bag = fs::path(options.out) / "bag";
@@ -727,7 +706,7 @@ int offline(const Options & options)
   Report report(fs::path(options.out) / "result.txt");
   return measure(options, options.bag, report);
 }
-}  // namespace
+}
 
 int main(int argc, char ** argv)
 {

@@ -1,41 +1,24 @@
-### rf2o_laser_odometry's covariance and match-confidence parameters.
-### Topics, frames, fixed_heading and odom_prior_topic stay in
-### localization.launch.py. The grade thresholds are checked against the
-### drift suite (2026-09-28); the variances are still guesses. README.md
-### Notes says what each one does.
 rf2o_laser_odometry:
   ros__parameters:
-    # Floor variances on /scan_odom (m^2, rad^2). The EKF fuses rf2o's x/y
-    # as an absolute pose, so position_covariance is a weight against
-    # wheel velocity, not the pose's true (growing) uncertainty.
-    position_covariance: 0.0004         # 0.02**2
-    yaw_covariance: 0.0025              # 0.05**2
-    linear_velocity_covariance: 0.0025  # 0.05**2
-    angular_velocity_covariance: 0.01   # 0.1**2
+    position_covariance: 0.0004         # m^2; a weight against wheel velocity, not true uncertainty
+    yaw_covariance: 0.0025              # rad^2
+    linear_velocity_covariance: 0.0025  # (m/s)^2
+    angular_velocity_covariance: 0.01   # (rad/s)^2
 
-    # Grade each scan match good / degraded / failed from rf2o's own
-    # evidence (never /odom, so wheel slip can't lower confidence). A
-    # failed match advances the pose on /odom's increment instead.
-    # Grades are published on /scan_odom/quality either way.
     confidence_enabled: true
-    min_valid_fraction: 0.5      # valid beams below this: degraded; clean >= 0.64
-    fail_valid_fraction: 0.25    # below this: failed; a 60 deg arc reads 0.17
-    max_match_sigma: 0.01        # m, match std-dev on any axis: degraded; clean <= 0.0015
-    max_speed: 6.0               # m/s; clean <= 4.03, a jerk reads 6-10
-    max_good_speed: 12.0         # m/s; over max_speed, a match counts only if it grades good
-    max_extrinsic_age: 0.05      # s; stale skips the scan. 90 Hz head TF: p99 0.015 s in sim
-    degraded_position_variance: 0.01  # m^2 added along each weak axis
-    failed_variance_rate: 0.05   # m^2 per second spent failed
+    min_valid_fraction: 0.5
+    fail_valid_fraction: 0.25
+    max_match_sigma: 0.01        # m
+    max_speed: 6.0               # m/s; raising it admits degraded matches; use max_good_speed
+    max_good_speed: 12.0         # m/s
+    max_extrinsic_age: 0.05      # s; an older extrinsic skips the scan
+    degraded_position_variance: 0.01  # m^2
+    failed_variance_rate: 0.05   # m^2/s
     max_failed_variance: 1.0     # m^2
-    recovery_matches: 20         # good matches to shed the failed variance
+    recovery_matches: 20
 
-    # Parked, match against one bounded-age anchor through the stamped head
-    # extrinsic instead of the scan before it, so match noise stops integrating
-    # (T39). Parked: /odom within reference_still_distance for
-    # reference_still_time, longer than the drift suite's 1 s corner dwells.
-    # References drop once rf2o moves reference_max_offset (a shove).
     reference_scans: true
-    reference_still_distance: 0.005  # m; parked MCB odom wandered 2.3 mm in 274 s
-    reference_still_time: 2.0        # s
+    reference_still_distance: 0.005  # m
+    reference_still_time: 2.0        # s; shorter lets slow driving count as parked
     reference_max_offset: 0.02       # m
-    reference_max_age: 7.5          # s; bounded anchors, requires rf2o reference follow-up
+    reference_max_age: 7.5          # s

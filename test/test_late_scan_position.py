@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Feed the real EKF rf2o positions as late as the robot does; navigation must not lag or lead."""
-
 import os
 from pathlib import Path
 import subprocess
@@ -27,15 +25,14 @@ from rclpy.time import Time
 
 PACKAGE = Path(__file__).parents[1]
 SPEED = 3.0  # m/s
-SWEEP = 0.088  # s; the robot's scan_time
-DELIVERY = 0.09  # s after the scan stamp; the robot bags' median
-REST = 1.5  # s parked first, so the robot path takes its scan offset while still
+SWEEP = 0.088  # s
+DELIVERY = 0.09  # s after the scan stamp
+REST = 1.5  # s
 RUN = 6.5  # s
 
 
 @pytest.fixture
 def graph(continue_navigation):
-    """Run the scan adapter and ekf_node as launch does with the fix on, in a private domain."""
     previous = os.environ.get('ROS_DOMAIN_ID')
     os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
     rclpy.init()
@@ -79,7 +76,6 @@ def graph(continue_navigation):
 
 @pytest.mark.parametrize('continue_navigation', [False, True])
 def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
-    """At constant speed, each output matches the truth at its own stamp."""
     node = graph
     outputs = []
     node.create_subscription(Odometry, '/localization/odom', outputs.append, 50)
@@ -105,12 +101,11 @@ def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
         out.header.frame_id, out.child_frame_id = 'nav_odom', 'root'
         out.pose.pose.position.x = x
         out.pose.pose.orientation.w = 1.0
-        out.pose.covariance[0] = out.pose.covariance[7] = 0.0004  # config/rf2o.yaml
+        out.pose.covariance[0] = out.pose.covariance[7] = 0.0004
         out.twist.twist.linear.x = SPEED if at >= REST else 0.0
         out.twist.covariance[0] = out.twist.covariance[7] = 0.0001
         return out
 
-    # rf2o's pose is where the robot was mid-sweep; the stamp is the start of the sweep.
     events = [(i / 90, wheels, message(i / 90, 0.0)) for i in range(int(RUN * 90))]
     events += [(i * SWEEP + DELIVERY, scans, message(i * SWEEP, truth((i + 0.5) * SWEEP)))
                for i in range(int(RUN / SWEEP))]
@@ -122,9 +117,8 @@ def test_late_mid_sweep_positions_neither_drag_nor_lead_the_robot(graph):
     errors = []
     for msg in outputs:
         at = Time.from_msg(msg.header.stamp).nanoseconds * 1e-9 - start
-        if at > REST + 2.0:  # after the filter has settled
+        if at > REST + 2.0:
             errors.append(msg.pose.pose.position.x - truth(at))
     assert len(errors) > 30
-    # One-sided configs miss by about 0.07 m (no replay) and 0.13 m (no restamp).
     assert abs(sum(errors) / len(errors)) < 0.02
     assert max(abs(error) for error in errors) < 0.04

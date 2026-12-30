@@ -71,7 +71,7 @@ TEST(NavigationOffset, WaitsForValidTeamThenOffsetsBothRawAndScanPositions)
     EXPECT_DOUBLE_EQ(navigation->pose.pose.position.y, (blue ? -1.2 : 0.6));
     raw.pose.pose.position.x = 0.25;
     raw.pose.pose.position.y = -0.15;
-    offset.observe(7, !blue);  // This run keeps its first assignment.
+    offset.observe(7, !blue);
     navigation = offset.apply(raw, "nav_odom");
     EXPECT_DOUBLE_EQ(navigation->pose.pose.position.x, (blue ? 4.1 : -2.7) + 0.25);
     EXPECT_DOUBLE_EQ(navigation->pose.pose.position.y, (blue ? -1.2 : 0.6) - 0.15);

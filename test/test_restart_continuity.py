@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Kill real odometry nodes after the robot has moved and check the navigation position."""
 
 from pathlib import Path
 import subprocess
@@ -33,9 +32,7 @@ SCAN_NAVIGATION = [
 
 
 class Robot:
-    """Truth, slipping wheels and an rf2o whose origin is raw odometry when it started."""
-
-    SLIP = 1.15  # raw /odom over-reads this much
+    SLIP = 1.15
 
     def __init__(self):
         rclpy.init()
@@ -43,7 +40,7 @@ class Robot:
         self.processes = {}
         self.received = {}
         self.truth = 0.0
-        self.history = []  # (ROS seconds, truth)
+        self.history = []  # (ROS s, truth m)
         self.scan_publisher = None
         self.scan_offset = 0.0
         self.raw_offset = 0.0
@@ -82,7 +79,6 @@ class Robot:
         return out
 
     def run(self, seconds, speed=0.0, until=None, keep=False):
-        """Drive along x, publishing at 50 Hz (scans at 12.5 Hz, 90 ms late)."""
         if not keep:
             self.received.clear()
         period = 0.02
@@ -93,7 +89,7 @@ class Robot:
             begun = time.monotonic()
             for process in self.processes.values():
                 assert process.poll() is None
-            self.truth += speed * (begun - last)  # as the EKF integrates it, late ticks too
+            self.truth += speed * (begun - last)
             last = begun
             self.history.append((self.node.get_clock().now().nanoseconds * 1e-9, self.truth))
             self.referee.publish(RefSysStatus(robot_id=7))
@@ -112,19 +108,16 @@ class Robot:
                 return
 
     def drive(self, distance, speed=2.0):
-        """Drive a distance, however slowly a loaded host ticks."""
         goal = self.truth + distance
         while self.truth < goal:
             self.run(0.1, speed=speed)
 
     def error_at_stamp(self, message):
-        """Return a pose's distance from the truth when it was true, so host load is no error."""
         stamp = message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
         truth = min(self.history, key=lambda sample: abs(sample[0] - stamp))[1]
         return abs(message.pose.pose.position.x - START[0] - truth)
 
     def errors(self, topic):
-        """Return each received position's distance from the truth, for a parked robot."""
         return [((m.pose.pose.position.x - START[0] - self.truth) ** 2 +
                  (m.pose.pose.position.y - START[1]) ** 2) ** 0.5
                 for m in self.received.get(topic, [])]
@@ -155,7 +148,7 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
     robot.run(1.0)
     assert robot.errors(scan) and robot.errors(scan)[-1] < 0.05
 
-    robot.restart_rf2o()  # about 0.5 m of slip is now in its origin
+    robot.restart_rf2o()
     assert robot.scan_offset > 0.4
     robot.run(2.0)
     assert robot.errors(scan) and max(robot.errors(scan)) < 0.05
@@ -169,7 +162,6 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
 
 
 def start_ekf(robot, run_directory, *extra):
-    """Start the real gate and ekf_node with the robot's configuration."""
     robot.start('ekf', [
         'seeded_ekf', '--seed-use-sim-time', 'false', '--require-team',
         '--run-directory', str(run_directory), '--red-start-x', str(START[0]),
@@ -187,7 +179,6 @@ def start_localization(robot, run_directory):
 
 
 def usable(robot):
-    """Return the error of every published navigation pose."""
     return robot.errors('/localization/odom')
 
 
@@ -196,9 +187,8 @@ def test_ekf_killed_after_moving_continues_at_the_true_position(robot, tmp_path,
     start_localization(robot, tmp_path)
     robot.drive(3.5)
     if back_to_raw_zero:
-        # Raw /odom reads zero 0.5 m from the start, so it would pass the seed gate.
         raw = robot.truth * robot.SLIP
-        robot.raw_offset, robot.SLIP = raw - robot.truth, 1.0  # the way back does not slip
+        robot.raw_offset, robot.SLIP = raw - robot.truth, 1.0
         while robot.truth + robot.raw_offset > 0.1:
             robot.run(0.1, speed=-2.0)
         assert abs(robot.truth + robot.raw_offset) < 0.3 < abs(robot.truth)
@@ -209,7 +199,7 @@ def test_ekf_killed_after_moving_continues_at_the_true_position(robot, tmp_path,
     robot.run(1.0)
     start_ekf(robot, tmp_path)
     robot.run(15.0, until='/localization/odom')
-    robot.run(1.0, keep=True)  # the first output counts too
+    robot.run(1.0, keep=True)
     assert usable(robot) and max(usable(robot)) < 0.05
 
 
@@ -220,7 +210,6 @@ def test_ekf_restarted_while_driving_publishes_no_stale_position(robot, tmp_path
     robot.kill('ekf')
     robot.run(1.0, speed=2.0)
     if inputs_late:
-        # On a loaded host the EKF's subscriptions connect seconds after its services do.
         start_ekf(robot, tmp_path, '-r', '/localization/ekf_input:=/late/ekf_input',
                   '-r', '/localization/scan_odom:=/late/scan_odom')
         for topic in ('ekf_input', 'scan_odom'):
@@ -236,8 +225,6 @@ def test_ekf_restarted_while_driving_publishes_no_stale_position(robot, tmp_path
         (robot.error_at_stamp(m), m.pose.covariance[0] ** 0.5)), 50)
     robot.run(6.0, speed=2.0)
     assert outputs and max(error for error, _ in outputs) < 0.6
-    # Normal lag here is about 0.1 m. Until scan position removes the rest, the pose says it
-    # is worse than mcb_relay accepts (0.35 m).
     assert all(error < 0.25 or deviation > 0.35 for error, deviation in outputs), outputs[:20]
 
 
@@ -259,7 +246,7 @@ def test_restarted_rf2o_backlog_does_not_pull_a_moving_robot_back(robot, tmp_pat
     robot.drive(1.0)
     robot.node.destroy_publisher(robot.scan_publisher)
     robot.scan_publisher = None
-    robot.raw_offset, robot.SLIP = robot.truth * (robot.SLIP - 1.0), 1.0  # no slip from here
+    robot.raw_offset, robot.SLIP = robot.truth * (robot.SLIP - 1.0), 1.0
     robot.run(2.0, speed=2.0)
     robot.restart_rf2o()
     deadline = time.monotonic() + 10.0
@@ -269,8 +256,8 @@ def test_restarted_rf2o_backlog_does_not_pull_a_moving_robot_back(robot, tmp_pat
     outputs = []
     robot.node.create_subscription(Odometry, '/localization/odom', lambda m: outputs.append(
         robot.error_at_stamp(m)), 50)
-    for age in (0.6, 0.5, 0.4, 0.3):  # what rf2o queued while it waited for TF
+    for age in (0.6, 0.5, 0.4, 0.3):
         robot.scan_publisher.publish(robot.message(
             robot.truth - 2.0 * age + robot.scan_offset, 0.0, 'nav_odom', age=age))
     robot.run(2.0, speed=2.0)
-    assert outputs and max(outputs) < 0.3  # one scan 0.6 s old is worth 1.2 m
+    assert outputs and max(outputs) < 0.3

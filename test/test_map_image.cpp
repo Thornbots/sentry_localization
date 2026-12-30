@@ -29,7 +29,6 @@ using sentry_localization::write_atomic;
 
 TEST(MapImage, PgmTrinaryValuesAndRowOrder)
 {
-  // Row 0 of the grid is min y, so it is the image's last row.
   const std::vector<int8_t> data = {-1, 0, 20, 21,
     64, 65, 100, 101};
   const std::string pgm = to_pgm(data, 4, 2);

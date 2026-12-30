@@ -1,9 +1,6 @@
-### Loaded after ekf.yaml only when scan_pose_time_offset_s is set (localization.launch.py).
-### Never use one without the other; see README.md, "Late rf2o positions".
+# Never load without the restamp, or restamp without this: either alone is worse than neither.
 ekf_filter_node:
   ros__parameters:
-    # rf2o positions arrive about 90 ms after their scan stamp. Rewind to that stamp and
-    # replay, instead of correcting the current state with an old position. The history
-    # covers rf2o's 1 s wait for odometry/TF plus a sweep (robot worst case 1.19 s).
+    # s; must cover rf2o's worst delay, 1.2 s
     smooth_lagged_data: true
     history_length: 2.0
