@@ -99,9 +99,9 @@ def generate_launch_description():
     localization_mode_arg = DeclareLaunchArgument(
         'localization_mode', default_value='amcl',
         choices=['slam', 'mapping', 'amcl', 'none'],
-        description='Selects who owns map->nav_odom -- see the README '
-        'localization_mode table for what each of slam/mapping/amcl/none '
-        'actually launches. Independent of use_rf2o, which '
+        description='Selects who owns map->nav_odom -- the README section '
+        '"Run and test" lists what each of slam/mapping/amcl/none '
+        'launches. Independent of use_rf2o, which '
         'estimates the nav_odom->root navigation pose.'
     )
     use_rf2o_arg = DeclareLaunchArgument(
