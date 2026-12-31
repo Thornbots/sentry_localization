@@ -1,12 +1,9 @@
-# Inputs of tools/planning_map.py besides sim's collision mesh. See README "Planning maps".
 # Field frame, metres. Dimensions: workspace docs/rules/season2-geometry.md.
 height_band_m: [0.03, 0.55]   # above floor plates and road tiles, up to the 0.52 m robot
-canvas_cells: [624, 424]      # width, height; the same canvas as clean_map
+canvas_cells: [624, 424]      # width, height; must match clean_map
 seed: [0.0, -2.5]             # free floor every reachable cell connects to
 
-# Added by hand: sim's collision mesh has no movable objects and no zones.
-# `blocks` names the team that must stay out. The zig-zag poles, donuts and the cube
-# need no entry: they stand on the high grounds, which are blocked as a whole.
+# `blocks` names the team that must stay out.
 added:
   - name: bucket (Fig 3-9, 200 mm across)
     blocks: both

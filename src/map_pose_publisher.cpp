@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// One map pose result per local odometry tick. Unavailable global data carries
-// NaN position and infinite covariance; consumers must reject it. See README.md.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -47,7 +45,7 @@ double yaw_of(const geometry_msgs::msg::Quaternion & q)
   return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
 }
 
-}  // namespace
+}
 
 class MapPosePublisher : public rclcpp::Node
 {
@@ -59,8 +57,6 @@ public:
     declare_parameter<std::string>("output_topic", "/localization/map_odom");
     declare_parameter<std::string>("backend_pose_topic", "/amcl_pose");
     declare_parameter<std::string>("map_frame", "map");
-    // Frame the backend's pose tracks when it is not base_frame: slam_toolbox tracks the
-    // lidar, whose mount turns with the head, so each pose needs the TF at its own stamp.
     base_frame_ = declare_parameter("base_frame", std::string("root"));
     backend_frame_ = declare_parameter("backend_frame", std::string(""));
     if (backend_frame_ == base_frame_) {backend_frame_.clear();}
@@ -75,23 +71,17 @@ public:
     }
     map_frame_ = get_parameter("map_frame").as_string();
     pub_ = create_publisher<nav_msgs::msg::Odometry>(get_parameter("output_topic").as_string(), 10);
-    // Retained map->nav_odom of the newest backend sample used, for a restarted AMCL to resume
-    // from. It lives here because it must outlive the AMCL process.
     const auto correction_topic = declare_parameter("correction_topic", std::string(""));
     if (!correction_topic.empty()) {
       correction_pub_ = create_publisher<geometry_msgs::msg::PoseWithCovarianceStamped>(
         correction_topic, rclcpp::QoS(1).reliable().transient_local());
     }
-    // Lockstep simulation only (backend_result_topic): the backend answers every scan
-    // (empty frame_id: no pose). A tick waits until every scan up to backend_delay_s
-    // before it is answered and uses only those, so its compute time picks no tick.
     const auto result_topic = declare_parameter("backend_result_topic", std::string(""));
     backend_delay_s_ = declare_parameter("backend_delay_s", 0.0);
     const auto keep = [this](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
         if (msg.header.frame_id != map_frame_) {return;}
         const auto & p = msg.pose.pose;
         const auto & q = p.orientation;
-        // Ignored, so the last good sample stays usable until it ages out.
         if (!std::isfinite(p.position.x) || !std::isfinite(p.position.y) || !std::isfinite(q.x) ||
           !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {return;}
         const auto & c = msg.pose.covariance;
@@ -108,9 +98,7 @@ public:
         get_parameter("backend_pose_topic").as_string(), 10,
         [keep](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) {keep(*msg);});
     } else {
-      // The backend refreshes itself on scan stamps (refresh_after_s), not on a service call.
       refresh_client_.reset();
-      // Latched: a tick waits for the first answer, which may be sent before discovery matches us.
       backend_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         result_topic, rclcpp::QoS(100).reliable().transient_local(),
         [this, keep](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) {
@@ -120,10 +108,8 @@ public:
           ++answers_;
           drain();
         });
-      // A lockstep chain acks this, so each scan is seen here before later ticks run.
       scan_seen_pub_ = create_publisher<std_msgs::msg::Header>(
         declare_parameter("scan_seen_topic", std::string("~/scan_seen")), 100);
-      // Reliable, like the backend's scan subscription: a scan seen here must reach it.
       scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
         declare_parameter("scan_topic", std::string("/scan")), rclcpp::QoS(100).reliable().transient_local(),
         [this](sensor_msgs::msg::LaserScan::ConstSharedPtr scan) {
@@ -156,16 +142,15 @@ private:
     Pose2D pose;  // map->backend_frame until to_root(), then map->root like cov
     rclcpp::Time stamp;
     bool is_root;
-    std::array<double, 2> yaw_xy;  // x-yaw and y-yaw covariance as received
+    std::array<double, 2> yaw_xy;  // x-yaw, y-yaw covariance
   };
 
-  // Newest backend stamp tick t may use; the tolerance keeps whole-ms stamps exact.
+  // The tolerance keeps whole-ms stamps exact.
   double due(double t) const
   {
     return backend_delay_s_ > 0.0 ? t - backend_delay_s_ + 1e-9 : t;
   }
 
-  // Lockstep: every scan the backend should have answered by tick t has been answered.
   bool backend_ready(double t) const
   {
     if (!scan_sub_ || backend_sub_->get_publisher_count() == 0) {
@@ -201,7 +186,6 @@ private:
       a.pose.yaw + f*std::atan2(std::sin(dyaw), std::cos(dyaw))};
   }
 
-  // Express a sample as map->root once TF covers its stamp; false until then.
   bool to_root(Backend & b) const
   {
     if (b.is_root) {return true;}
@@ -243,8 +227,6 @@ private:
     for (auto i = backend_.rbegin(); i != backend_.rend(); ++i) {
       if (i->t <= due(t) && to_root(*i)) {backend = &*i; break;}
     }
-    // AMCL otherwise stops pose/covariance updates while parked. Ask for a
-    // new scan update rather than pretending old covariance is still fresh.
     if (refresh_client_ && (!backend || t-backend->t >= 0.5) &&
       (!last_refresh_ || t-*last_refresh_ >= 0.5) && refresh_client_->service_is_ready())
     {
@@ -305,7 +287,6 @@ private:
     pub_->publish(out);
   }
 
-  // Its covariance is nav_odom's in map, so the robot's distance from that origin is in it.
   void publish_correction(const Backend & b, const Pose2D & nav_root)
   {
     const auto nav = sentry_localization::root_from_tracked(

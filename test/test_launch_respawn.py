@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Run localization.launch.py under ros2 launch with stand-in executables and kill them."""
 
 import os
 from pathlib import Path
@@ -23,7 +22,6 @@ EXECUTABLES = {
     'sentry_localization/localization_backend', 'sentry_localization/map_autosaver',
     'sentry_localization/map_pose_publisher', 'sentry_localization/passthrough_odom_publisher',
     'sentry_localization/seeded_ekf'}
-# Node names, as launch passes them.
 RESPAWNED = {'rf2o_laser_odometry', 'scan_navigation_publisher', 'ekf_input_publisher',
              'map_pose_publisher', 'ekf_filter_node', 'localization_container'}
 
@@ -37,7 +35,6 @@ class Stack:
         for name in EXECUTABLES:
             executable = root / 'lib' / name
             executable.parent.mkdir(parents=True, exist_ok=True)
-            # Records each start under the node name launch gave it, then waits.
             executable.write_text(
                 '#!/bin/bash\n[[ "$*" =~ __node:=([a-z0-9_]+) ]]\n'
                 f'printf "%s\\n" "$@" > {self.starts_dir}/${{BASH_REMATCH[1]}}.arguments\n'
@@ -60,12 +57,10 @@ class Stack:
                 stdout=output, stderr=subprocess.STDOUT, env=environment, start_new_session=True)
 
     def starts(self, name):
-        """Return the PIDs of every start of one node, oldest first."""
         path = self.starts_dir / name
         return [int(pid) for pid in path.read_text().split()] if path.exists() else []
 
     def parameters(self, name):
-        """Return the ROS parameters launch gave a node, later files winning."""
         arguments = (self.starts_dir / f'{name}.arguments').read_text().splitlines()
         merged = {}
         for flag, path in zip(arguments, arguments[1:]):
@@ -115,7 +110,6 @@ def test_killed_nodes_restart_without_ending_the_launch(start):
     time.sleep(1)
     assert stack.process.poll() is None
 
-    # A stop during the respawn delay ends the launch and starts nothing.
     stack.kill('map_pose_publisher')
     time.sleep(0.5)
     stack.process.send_signal(signal.SIGINT)
@@ -160,7 +154,6 @@ def test_passthrough_restarts_but_amcl_does_not_resume_on_it(start):
 
 @pytest.mark.parametrize('mode', ['slam', 'mapping'])
 def test_slam_is_left_dead(start, mode):
-    # Mapping would restart blank, and slam at the team start.
     stack = start(f'localization_mode:={mode}')
     stack.wait(['slam_container'], 1)
     stack.kill('slam_container')

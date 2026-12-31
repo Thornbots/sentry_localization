@@ -14,9 +14,6 @@
 #ifndef SENTRY_LOCALIZATION__SCAN_TIMING_CORE_HPP_
 #define SENTRY_LOCALIZATION__SCAN_TIMING_CORE_HPP_
 
-// ROS-free half of scan_timing_test: finds the driven legs in a recording and fits how long
-// after its scan stamp each rf2o position was true. README.md, "Scan timing test", has the method.
-
 #include <cstdint>
 #include <map>
 #include <string>
@@ -24,26 +21,26 @@
 
 namespace sentry_localization::scan_timing
 {
-constexpr double kMinDistance = 2.0;     // m per leg
-constexpr double kMinSpeed = 2.0;        // m/s, peak
-constexpr double kMinRest = 0.5;         // s still before and after each leg
-constexpr double kMaxHeadTurn = 0.035;   // rad within a leg
-constexpr double kSearch = 0.2;          // s either side of the stamp
-constexpr double kMaxLegSigma = 0.005;   // s, one leg's standard error
-constexpr double kMaxSpread = 0.010;     // s, between any two legs or the two directions
-constexpr double kMaxUncertainty = 0.005;  // s, 95% on the result
+constexpr double kMinDistance = 2.0;     // m
+constexpr double kMinSpeed = 2.0;        // m/s
+constexpr double kMinRest = 0.5;         // s
+constexpr double kMaxHeadTurn = 0.035;   // rad
+constexpr double kSearch = 0.2;          // s
+constexpr double kMaxLegSigma = 0.005;   // s
+constexpr double kMaxSpread = 0.010;     // s
+constexpr double kMaxUncertainty = 0.005;  // s, 95%
 
-struct Pose {int64_t stamp; double x, y, vx, vy;};  // stamps in ns
+struct Pose {int64_t stamp; double x, y, vx, vy;};  // stamp in ns
 struct Head {int64_t stamp; double yaw;};
 
 struct Recording
 {
-  std::vector<Pose> odom;               // /odom, in stamp order
-  std::vector<Pose> scans;              // /scan_odom, in stamp order
-  std::map<int64_t, bool> good;         // /scan_odom/quality: scan stamp -> graded good
-  std::vector<Head> head;               // may be empty
-  std::map<std::string, std::vector<int64_t>> arrivals;  // topic -> receive times
-  bool clock_stepped = false;           // a stamp went backwards
+  std::vector<Pose> odom;
+  std::vector<Pose> scans;
+  std::map<int64_t, bool> good;         // scan stamp -> graded good
+  std::vector<Head> head;
+  std::map<std::string, std::vector<int64_t>> arrivals;  // topic -> receive times, ns
+  bool clock_stepped = false;
 
   void add_odom(const Pose & pose);
   void add_scan(const Pose & pose);
@@ -51,25 +48,24 @@ struct Recording
 
 struct Leg
 {
-  double start, end;        // s, on Recording's clock: seconds after the first /odom stamp
-  double ux, uy;            // direction of travel
+  double start, end;        // s after the first /odom stamp
+  double ux, uy;
   double distance, peak;    // m, m/s
-  bool forward = true;      // along the first counted leg, else back
-  bool pending = false;     // live: its last scans have not arrived yet
-  std::string problem;      // why it does not count; empty when it counts
-  // Fitted, valid only when it counts.
+  bool forward = true;      // along the first counted leg
+  bool pending = false;
+  std::string problem;      // empty when it counts
   double delay = 0, sigma = 0;  // s
-  double scale = 1, drift = 0;  // wheel path to scan path: factor, m/s
+  double scale = 1, drift = 0;  // factor, m/s
 };
 
 struct Verdict
 {
-  std::string problem;  // empty on a pass; the numbers below are valid only then
-  double offset = 0, uncertainty = 0;  // s; 95%
-  double forward = 0, back = 0;        // s, mean per direction
+  std::string problem;  // empty on a pass
+  double offset = 0, uncertainty = 0;  // s, 95%
+  double forward = 0, back = 0;        // s
 };
 
-// Topics that are absent, too slow or stopped in the window [from, to] of receive time (ns).
+// from, to: receive times, ns.
 std::vector<std::string> missing_topics(const Recording & recording, int64_t from, int64_t to);
 
 std::vector<Leg> find_legs(const Recording & recording);
@@ -78,11 +74,9 @@ int count(const std::vector<Leg> & legs, bool forward);
 
 Verdict judge(const Recording & recording, const std::vector<Leg> & legs, int per_direction);
 
-// Mean distance, along the leg and at cruise, that a fused path runs ahead of the robot. The
-// reference is the wheel path with the leg's fitted scale and drift, tied to the fused path
-// at rest, where timing cannot matter. NaN without fused poses in the rests and at cruise.
+// m the fused path runs ahead of the robot; NaN without fused poses at rest and at cruise.
 double along_track_error(
   const Recording & recording, const Leg & leg, const std::vector<Pose> & fused);
-}  // namespace sentry_localization::scan_timing
+}
 
-#endif  // SENTRY_LOCALIZATION__SCAN_TIMING_CORE_HPP_
+#endif

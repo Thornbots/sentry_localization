@@ -36,7 +36,6 @@ find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
-# Pure logic (no rclcpp), unit-tested.
 add_library(${PROJECT_NAME}_core src/map_pose_core.cpp src/map_image.cpp src/scan_timing_core.cpp)
 target_include_directories(${PROJECT_NAME}_core PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -47,7 +46,6 @@ add_executable(localization_backend src/localization_backend.cpp)
 ament_target_dependencies(localization_backend
   geometry_msgs rclcpp rclcpp_components nav2_amcl nav2_map_server nav2_lifecycle_manager slam_toolbox
   sensor_msgs tf2 tf2_geometry_msgs tf2_ros)
-# slam_toolbox exports its backend libraries separately from its rosidl targets.
 target_link_libraries(localization_backend ${PROJECT_NAME}_core ${slam_toolbox_LIBRARIES} Boost::serialization TBB::tbb)
 target_include_directories(passthrough_odom_publisher PRIVATE include)
 ament_target_dependencies(passthrough_odom_publisher dji_serial_bridge nav_msgs rclcpp)
@@ -82,7 +80,7 @@ install(TARGETS localization_backend passthrough_odom_publisher ekf_input_publis
   DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/seeded_ekf DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch config map DESTINATION share/${PROJECT_NAME})
-# sim regenerates the planning maps with it to catch a field change.
+# sim's tests run these from the share directory.
 install(PROGRAMS tools/field_map.py tools/planning_map.py DESTINATION share/${PROJECT_NAME}/tools)
 
 if(BUILD_TESTING)

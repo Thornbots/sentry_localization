@@ -26,12 +26,11 @@ using sentry_localization::rotate_pose_cov;
 
 namespace
 {
-// pytest.approx defaults: rel 1e-6, abs 1e-12.
 void expect_approx(double actual, double expected)
 {
   EXPECT_NEAR(actual, expected, std::max(1e-6 * std::fabs(expected), 1e-12));
 }
-}  // namespace
+}
 
 TEST(MapPoseCore, IdentityMapOdomPassesPoseThrough)
 {
@@ -57,8 +56,6 @@ TEST(MapPoseCore, RotationTurnsOdomPositionThenTranslates)
   expect_approx(p.yaw, M_PI / 2);
 }
 
-// A restarted AMCL parked where its last pose was gets that pose and covariance back, plus
-// drift; one that drove on gets the same correction applied to where navigation is now.
 TEST(MapPoseCore, ResumePoseAppliesTheLastCorrectionToNavigationNow)
 {
   const sentry_localization::PoseCov last{{-3.0, 1.0, 0.1},
@@ -69,14 +66,14 @@ TEST(MapPoseCore, ResumePoseAppliesTheLastCorrectionToNavigationNow)
   EXPECT_NEAR(parked.pose.x, -3.0, 1e-12);
   EXPECT_NEAR(parked.pose.y, 1.0, 1e-12);
   EXPECT_NEAR(parked.pose.yaw, 0.1, 1e-12);
-  EXPECT_NEAR(parked.cov[0][0], 0.04 + 0.04, 1e-12);  // 0.2 m of drift in 4 s
+  EXPECT_NEAR(parked.cov[0][0], 0.04 + 0.04, 1e-12);
   EXPECT_NEAR(parked.cov[0][1], 0.01, 1e-12);
   EXPECT_NEAR(parked.cov[1][1], 0.02 + 0.04, 1e-12);
 
   const auto moved = sentry_localization::resume_pose(correction, {-0.8, 1.2, 0.0}, 4.0);
   EXPECT_NEAR(moved.pose.x, -3.0 + 2.0 * std::cos(0.1), 1e-12);
   EXPECT_NEAR(moved.pose.y, 1.0 + 2.0 * std::sin(0.1), 1e-12);
-  EXPECT_GT(moved.cov[1][1], parked.cov[1][1] + 0.9 * 4.0 * 0.005);  // yaw over 2 m
+  EXPECT_GT(moved.cov[1][1], parked.cov[1][1] + 0.9 * 4.0 * 0.005);
 }
 
 TEST(MapPoseCore, YawWraps)
@@ -86,7 +83,6 @@ TEST(MapPoseCore, YawWraps)
 
 namespace
 {
-// x-y-yaw correlation 1.5 between x and yaw, as a row-major 6x6.
 Cov6 x_yaw_fixture()
 {
   Cov6 c{};
@@ -99,7 +95,6 @@ void expect_symmetric_psd(const Cov6 & c)
   for (int i = 0; i < 6; ++i) {
     for (int j = 0; j < 6; ++j) {EXPECT_NEAR(c[6 * i + j], c[6 * j + i], 1e-12);}
   }
-  // LDL^T pivots of a PSD matrix are nonnegative, and a zero pivot has a zero column.
   Cov6 a = c;
   for (int k = 0; k < 6; ++k) {
     const double pivot = a[7 * k];
@@ -118,7 +113,7 @@ void expect_cov(const Cov6 & actual, const Cov6 & expected)
 {
   for (int i = 0; i < 36; ++i) {EXPECT_NEAR(actual[i], expected[i], 1e-12) << i;}
 }
-}  // namespace
+}
 
 TEST(MapPoseCore, CovRotationQuarterTurnMovesAxesAndYawCorrelation)
 {
@@ -143,7 +138,6 @@ TEST(MapPoseCore, CovRotationInverseAndIdentity)
 
 TEST(MapPoseCore, CovRotationKeepsAFullMatrixSymmetricAndPsd)
 {
-  // A A^T for a dense A has every cross term.
   Cov6 cov{};
   for (int i = 0; i < 6; ++i) {
     for (int j = 0; j < 6; ++j) {
@@ -183,7 +177,6 @@ TEST(MapPoseCore, CorrectionPairsPosesAtTheSameCaptureStamp)
 TEST(MapPoseCore, TrackedLidarPoseBecomesRootWithItsLeverArmCovariance)
 {
   const Pose2D root{5.25, -3.0, 0.0};
-  // Default mount on a head turned 0.8 rad.
   const Pose2D mount = compose({0.0, 0.0, 0.8}, {-0.105, -0.193, 0.5907});
   const Pose2D lidar = compose(root, mount);
   const double yaw_var = 0.01;

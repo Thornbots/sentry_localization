@@ -1,42 +1,21 @@
-### First-pass EKF config -- not final tuning; covariance/process-noise
-### numbers are starting guesses, not measured/validated.
-###
-### Estimates the navigation pose in nav_odom; thornbots owns correction TF.
-###   odom0 (/localization/ekf_input): vx, vy and fixed yaw. root is heading-fixed,
-###     so orientation is always identity.
-###   odom1 (/localization/scan_odom, team-offset rf2o): x, y only, fused continuously.
-### See README.md Notes for source rationale and why the adapter's fixed
-### identity yaw is fused.
 ekf_filter_node:
   ros__parameters:
     frequency: 30.0
     two_d_mode: true
     sensor_timeout: 0.5
 
-    # This package's base frame is "root" (not robot_localization's
-    # default "base_link"), matching base_frame_id/base_frame convention
-    # used throughout the rest of the pipeline (rf2o, slam_toolbox).
     odom_frame: nav_odom
     base_link_frame: root
-    # The filter estimates navigation pose; thornbots publishes translation-only
-    # navigation alignment and independently owns raw odom->root TF.
     world_frame: nav_odom
 
     publish_tf: false
 
-    # Keep position process noise when the wheel encoders report zero
-    # velocity. Scan position must still correct a chassis displacement
-    # while the wheels are held.
+    # true removes position noise while the wheels read still, so a shove is never corrected.
     dynamic_process_noise_covariance: false
 
     odom0: /localization/ekf_input
     # x, y, z, roll, pitch, yaw, vx, vy, vz, vroll, vpitch, vyaw, ax, ay, az
-    #
-    # VELOCITY ONLY -- x/y deliberately NOT fused from this source (wheel
-    # slip would otherwise get baked into absolute position irrecoverably).
-    # The adapter defines identity root heading in navigation axes, without
-    # transforming /odom yaw through this filter's own output TF. Raw x/y
-    # are absent from that input. See README.md for the frame contract.
+    # x/y stay off: slip baked into position cannot be corrected later.
     odom0_config: [false, false, false,
                    false, false, true,
                    true,  true,  false,
@@ -46,31 +25,15 @@ ekf_filter_node:
     odom0_relative: false
 
     odom1: /localization/scan_odom
-    # rf2o's x/y covariance changes per scan with its match grade
-    # (config/rf2o.yaml): a weight against odom0's velocity, not the
-    # absolute pose's true uncertainty. Leave odom1_pose_rejection_threshold
-    # unset: rf2o's pose accumulates, so it would reject every message after
-    # one jump, and it would reject slip corrections too.
-    # Position only -- yaw deliberately NOT fused from rf2o. Its yaw was
-    # measured off by ~pi (see odom0_config above), and the chassis heading
-    # is pinned by odom0 anyway, so there is nothing for rf2o's yaw to
-    # contribute except error.
+    # Leave odom1_pose_rejection_threshold unset: after one jump it would reject every message.
     odom1_config: [true,  true,  false,
                    false, false, false,
                    false, false, false,
                    false, false, false,
                    false, false, false]
-    # rf2o's own estimate is already differential internally; feed its
-    # absolute output straight in rather than differencing again here.
     odom1_differential: false
     odom1_relative: false
 
-    # Yaw process noise kept very low/tightly trusted: the heading
-    # of root is fixed by construction (chassis yaw is a joint below it, see
-    # ARCC_2026_SENTRY_CONTEXT.md), so the filter should barely let yaw
-    # move at all regardless of what either odom source reports. x/y get
-    # the library's normal defaults as a first pass -- not yet tuned
-    # against real drift/slip data (e.g. the "Bumpy Road" arena zone).
     process_noise_covariance: [0.08, 0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,
                                0.0,    0.08, 0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,
                                0.0,    0.0,    0.06, 0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,    0.0,

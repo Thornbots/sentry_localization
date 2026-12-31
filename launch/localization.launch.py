@@ -12,14 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""
-Launch map->nav_odom backends and the navigation pose estimator.
-
-use_rf2o selects EKF fusion or raw-pose passthrough in aligned navigation axes.
-Raw odom->root and translation-only nav_odom->odom TF belong to thornbots_pkg.
-The EKF input adapter pins root heading without reading its output TF.
-See README.md for the backend table, frame contract and map loading.
-"""
 import atexit
 import os
 import shutil
@@ -146,17 +138,11 @@ def generate_launch_description():
         ["'mapping' if '", localization_mode, "' == 'mapping' "
          "else 'localization'"]
     )
-    # Map saving/updating (slam_toolbox's use_map_saver, overriding
-    # config/slam.yaml's baked-in value) is only ever enabled in mapping
-    # mode -- never a side effect of ordinary localization/amcl/ekf
-    # running.
     map_yaml_file = PythonExpression(
         ["'", LaunchConfiguration('map_file'), "' + '.yaml'"]
     )
 
-    # Profile choice follows remote_dds, declared by thornbots_pkg's auto.launch.py
-    # (default $THORNBOTS_REMOTE_DDS): loopback-only twin unless on. SYSTEM_DEFAULT
-    # because LOCALHOST would add the shared-memory transport back.
+    # LOCALHOST would add the shared-memory transport back.
     no_shm_env = {
         'FASTRTPS_DEFAULT_PROFILES_FILE': PythonExpression([
             "'", os.path.join(pkg_share, 'config', 'fastdds_no_shm'), "' + ('' if '",
@@ -166,22 +152,14 @@ def generate_launch_description():
         'ROS_AUTOMATIC_DISCOVERY_RANGE': 'SYSTEM_DEFAULT',
     }
 
-    # Restart a dead node in place, with thornbots_pkg's auto.launch.py policy. Only nodes
-    # that rebuild their state without moving the published pose; README.md, "Node
-    # failures", covers each one. Robot only (wall clock), so a crash fails a sim run.
     hardware = PythonExpression(["'", use_sim_time, "'.lower() != 'true'"])
     respawn = {'respawn': hardware, 'respawn_delay': 2.0, 'respawn_max_retries': 100}
 
-    # Tells a respawned seeded_ekf that this launch already ran one. Empty in simulation.
     run_directory = tempfile.mkdtemp(prefix='sentry_localization_')
     atexit.register(shutil.rmtree, run_directory, ignore_errors=True)
     run_argument = ['--run-directory=', PythonExpression(
         ["'' if '", use_sim_time, f"'.lower() == 'true' else '{run_directory}'"])]
 
-    # UDP-only FastDDS profile (config/fastdds_no_shm.xml): SharedMemTransport
-    # init was seen hanging at node startup when /dev/shm held stale
-    # fastrtps_* segments from SIGKILLed runs. Same fix as thornbots_pkg's
-    # pose_translator/odom_tf_broadcaster.
     passthrough_odom_node = Node(
         package='sentry_localization',
         executable='passthrough_odom_publisher',
@@ -209,7 +187,6 @@ def generate_launch_description():
                              LaunchConfiguration('seed_require_team'), value_type=bool),
                          'explicit_team': ParameterValue(
                              LaunchConfiguration('seed_explicit_team'), value_type=str),
-                         # A restarted rf2o begins at raw /odom, without its slip corrections.
                          'continue_navigation': ParameterValue(hardware, value_type=bool),
                          **late_scan}],
             remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
@@ -218,8 +195,6 @@ def generate_launch_description():
             **respawn,
         )
 
-    # One switch for both halves of the late-scan fix: the restamp here and the EKF's replay in
-    # make_ekf, which checks the number. Either alone is worse than neither; see README.md.
     late_scan_offset = LaunchConfiguration('scan_pose_time_offset_s')
     scan_navigation_node = scan_navigation(
         PythonExpression(["not '", late_scan_offset, "'.strip()"]))
@@ -246,7 +221,7 @@ def generate_launch_description():
             arguments.append('--require-team')
         elif context.launch_configurations.get('seed_explicit_team', ''):
             arguments.extend(['--team', context.launch_configurations['seed_explicit_team']])
-        # A node-specific file entry, since ekf.yaml's outranks a wildcard (`/**`) override.
+        # A node-specific file: ekf.yaml's own entry outranks a wildcard (`/**`) override.
         override_files = []
         late_scan = context.launch_configurations.get('scan_pose_time_offset_s', '').strip()
         if late_scan:
@@ -281,8 +256,6 @@ def generate_launch_description():
                     'use_sim_time': use_sim_time,
                     'odom_frame': LaunchConfiguration('odom_frame'),
                     'base_link_frame': 'root',
-                    # Must match odom_frame, not base_link_frame -- see
-                    # config/ekf.yaml's comment on world_frame.
                     'world_frame': LaunchConfiguration('odom_frame'),
                     'publish_tf': False,
                 },
@@ -299,14 +272,12 @@ def generate_launch_description():
 
     ekf_node = OpaqueFunction(function=make_ekf)
 
-    # Only used when use_rf2o:=true; the adapter adds the navigation field offset.
     scan_odom_node = Node(
         package='rf2o_laser_odometry',
         executable='rf2o_laser_odometry_node',
         name='rf2o_laser_odometry',
         output='screen',
         condition=IfCondition(ekf_selected),
-        # Covariance and match confidence; see config/rf2o.yaml.
         parameters=[rf2o_params_file, {
             'laser_scan_topic': '/scan',
             'odom_topic': '/scan_odom',
@@ -314,14 +285,9 @@ def generate_launch_description():
             'base_frame_id': 'root',
             'odom_frame_id': LaunchConfiguration('odom_frame'),
             'init_pose_from_topic': '/odom',
-            # root is heading-fixed (ekf.yaml); without this rf2o's
-            # heading drifts and rotates its x/y.
             'fixed_heading': True,
-            # Seed each scan match with wheel odometry's motion; rf2o's own
-            # constant-velocity guess undershoots every move from rest.
             'odom_prior_topic': '/odom',
             'use_sim_time': use_sim_time,
-            # Simulation only; 0 keeps the robot's behavior.
             'extrinsic_lookahead_s': ParameterValue(PythonExpression(
                 ["float('", LaunchConfiguration('rf2o_extrinsic_lookahead_s'), "' or 0.0)"]),
                 value_type=float),
@@ -329,8 +295,6 @@ def generate_launch_description():
         **respawn,
     )
 
-    # map->root for mcb_relay; covariance adds the backend's own pose
-    # covariance (amcl's /amcl_pose, slam_toolbox's /pose).
     map_pose_node = Node(
         package='sentry_localization',
         executable='map_pose_publisher',
@@ -340,7 +304,6 @@ def generate_launch_description():
         parameters=[{
             'use_sim_time': use_sim_time,
             'backend_pose_topic': backend_pose_topic,
-            # slam_toolbox publishes its base_frame's pose (config/slam.yaml), not root's.
             'backend_frame': PythonExpression([
                 "'lidar' if '", localization_mode, "' in ('slam', 'mapping') else ''"]),
             'nomotion_update_service': PythonExpression([
@@ -369,7 +332,6 @@ def generate_launch_description():
         }],
     )
 
-    # Construct backend components locally; no load_node RPC can race discovery.
     amcl_container = Node(
         package='sentry_localization', executable='seeded_ekf',
         name='localization_container',
@@ -377,7 +339,6 @@ def generate_launch_description():
                    '--backend', 'amcl'],
         output='screen',
         condition=IfCondition(amcl_selected),
-        # It resumes from map_correction, which is only worth much while the EKF limits drift.
         **{**respawn, 'respawn': PythonExpression([
             "'", use_sim_time, "'.lower() != 'true' and ", ekf_selected])},
         parameters=[amcl_params_file, {
@@ -408,7 +369,6 @@ def generate_launch_description():
                 'map_start_pose': [0.0, 0.0, 0.0],
             })
             if not mapping:
-                # seeded_ekf replaces map_start_pose with the team start, a root pose.
                 params['start_pose_frame'] = 'root'
         return Node(
             package='sentry_localization',

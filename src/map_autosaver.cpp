@@ -12,16 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Save slam_toolbox's map every period_s into <save_dir>/<boot time>/.
-//
-// map.posegraph/.data via serialize_map (loadable with load_map:=true), and
-// map.pgm/.yaml written here from /map. Not slam_toolbox's save_map: it
-// starts a map_saver_cli process that must find /map within 2 s, and on the
-// sentry often didn't. Each save replaces the last only once it is complete and
-// on disk, so a power cut loses at most the save in progress. slam_toolbox
-// truncates its output files, so each graph gets its own .graph-<n> directory;
-// map.posegraph/.data are links through `graph`, one link renamed onto the new
-// pair. A serialize still running skips its next turn.
 #include <fcntl.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -214,7 +204,6 @@ private:
       sentry_localization::write_atomic(
         (explicit_->stage / "save.json").string(),
         std::string("{\"validated\":") + (explicit_->validated ? "true" : "false") + "}\n");
-      // Refuse even an empty destination created after request acceptance.
 #ifdef __linux__
       const int renamed = static_cast<int>(::syscall(
           SYS_renameat2, AT_FDCWD, explicit_->stage.c_str(),
@@ -354,7 +343,6 @@ private:
       });
   }
 
-  // Put a finished pair on disk, then switch both names to it with one rename.
   void publish_graph(const std::string & stage)
   {
     namespace fs = std::filesystem;

@@ -25,14 +25,10 @@
 
 namespace sentry_localization
 {
-// Places scan odometry in the navigation frame by continuing the running navigation pose.
-// rf2o starts at raw /odom's position, so a restarted rf2o has lost every wheel-slip
-// correction it made, and a restarted adapter has lost the offset. Both take a new offset
-// from the navigation pose at the scan's stamp, so scan position never jumps.
 class ScanAnchor
 {
 public:
-  using Source = std::array<uint8_t, 16>;  // the scan publisher's GID: one per rf2o process
+  using Source = std::array<uint8_t, 16>;  // publisher GID, one per rf2o process
 
   void add_navigation(const nav_msgs::msg::Odometry & msg)
   {
@@ -47,13 +43,9 @@ public:
     while (navigation_.front().t < t - 2'000'000'000) {navigation_.pop_front();}
   }
 
-  // Oldest scan position that may introduce a source. rf2o delivers about 0.1 s after the
-  // sweep starts.
+  // s. A starting rf2o sends its queued scans in a burst; old ones would pull a moving robot back.
   static constexpr double kMaxFirstAge = 0.2;
 
-  // Empty until navigation covers a current scan of this source. A starting rf2o queues scans
-  // while it waits for TF, then sends them at once. The EKF takes each as the position now, so
-  // they would pull a moving robot back.
   std::optional<nav_msgs::msg::Odometry> apply(
     const nav_msgs::msg::Odometry & scan, const Source & source, const std::string & frame,
     double age_s)
@@ -88,7 +80,6 @@ private:
     return msg.header.stamp.sec * int64_t{1'000'000'000} + msg.header.stamp.nanosec;
   }
 
-  // Interpolated across at most 0.2 s, so a navigation outage is never bridged.
   std::optional<Sample> navigation_at(int64_t t) const
   {
     for (auto b = navigation_.begin(); b != navigation_.end(); ++b) {
@@ -108,5 +99,5 @@ private:
   Source source_{};
   double x_{0.0}, y_{0.0};
 };
-}  // namespace sentry_localization
-#endif  // SENTRY_LOCALIZATION__SCAN_ANCHOR_HPP_
+}
+#endif

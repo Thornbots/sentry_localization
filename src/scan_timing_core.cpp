@@ -26,11 +26,10 @@ namespace sentry_localization::scan_timing
 namespace
 {
 constexpr double kMoving = 0.15;       // m/s
-constexpr double kMargin = 0.25;       // s of rest fitted on each side of a leg
-// Nominal scan-path noise: matches add up as a random walk, stamp jitter and range noise do not.
+constexpr double kMargin = 0.25;       // s
 constexpr double kWalk = 0.002, kWhite = 0.005;  // m
 constexpr double kLostMatch = 1.0;     // m; a match not graded good says nothing about distance
-constexpr double kMaxMisfit = 4.0;     // residuals over nominal noise
+constexpr double kMaxMisfit = 4.0;     // in nominal standard deviations
 
 std::string text(const char * format, double a, double b = 0)
 {
@@ -39,7 +38,6 @@ std::string text(const char * format, double a, double b = 0)
   return out;
 }
 
-// /odom, projected on demand, with linear interpolation.
 class Path
 {
 public:
@@ -58,7 +56,7 @@ public:
     return {a.x + f * (b.x - a.x), a.y + f * (b.y - a.y)};
   }
 
-  // Speed from position, so a dead twist cannot hide a leg.
+  // From position: a dead twist must not hide a leg.
   double speed(double t) const
   {
     const double from = std::max(t - 0.05, 0.0), to = std::min(t + 0.05, time(poses_.size() - 1));
@@ -66,7 +64,7 @@ public:
     return to > from ? std::hypot(b[0] - a[0], b[1] - a[1]) / (to - from) : 0.0;
   }
 
-  size_t after(double t) const  // first index later than t
+  size_t after(double t) const
   {
     return std::upper_bound(poses_.begin(), poses_.end(), t, [this](double value, const Pose & p) {
                return value < (p.stamp - poses_.front().stamp) * 1e-9;
@@ -79,7 +77,6 @@ private:
 
 double along(const Leg & leg, double x, double y) {return leg.ux * x + leg.uy * y;}
 
-// Generalized least squares of the scan path s on [1, wheel path shifted by d, time], at one d.
 class Fit
 {
 public:
@@ -87,13 +84,12 @@ public:
     const std::vector<bool> & good)
   : path_(path), leg_(leg), t_(std::move(t)), n_(t_.size()), factor_(n_ * n_)
   {
-    // Covariance: the walk's variance up to the earlier sample, plus white noise.
     std::vector<double> walk(n_, 0.0);
     for (size_t i = 1; i < n_; ++i) {
       const double step = good[i] ? kWalk : kLostMatch;
       walk[i] = walk[i - 1] + step * step;
     }
-    for (size_t i = 0; i < n_; ++i) {  // Cholesky
+    for (size_t i = 0; i < n_; ++i) {
       for (size_t j = 0; j <= i; ++j) {
         double sum = walk[j] + (i == j ? kWhite * kWhite : 0.0);
         for (size_t k = 0; k < j; ++k) {sum -= factor_[i * n_ + k] * factor_[j * n_ + k];}
@@ -105,7 +101,6 @@ public:
     target_ = whiten(s);
   }
 
-  // Weighted squared residual; sets scale and drift.
   double operator()(double d)
   {
     std::vector<double> x(n_);
@@ -116,7 +111,7 @@ public:
     std::array<std::vector<double>, 3> basis{ones_, whiten(x), time_};
     std::vector<double> rest = target_;
     double r[3][3] = {}, q[3] = {};
-    for (int a = 0; a < 3; ++a) {  // modified Gram-Schmidt
+    for (int a = 0; a < 3; ++a) {
       for (int b = 0; b < a; ++b) {
         r[b][a] = dot(basis[b], basis[a]);
         subtract(basis[a], basis[b], r[b][a]);
@@ -155,12 +150,11 @@ private:
 
   const Path & path_;
   const Leg & leg_;
-  std::vector<double> t_;  // s after the leg's start
+  std::vector<double> t_;  // s
   size_t n_;
   std::vector<double> factor_, ones_, time_, target_;
 };
 
-// Fits the leg's delay, or returns why it cannot.
 std::string fit(const Recording & recording, const Path & path, Leg & leg)
 {
   std::vector<double> t, s;
@@ -190,7 +184,7 @@ std::string fit(const Recording & recording, const Path & path, Leg & leg)
     if (value < least) {least = value; best = i * kStep;}
   }
   if (std::abs(best) > kSearch - 2 * kStep) {return "no time shift within 0.2 s fits";}
-  // Parabola through points wide enough to average /odom's 11 ms sampling.
+  // Wide enough to average /odom's 11 ms sampling.
   constexpr double kWidth = 0.01;
   const double before = cost(best - kWidth), after = cost(best + kWidth);
   const double curvature = (before - 2 * least + after) / (kWidth * kWidth);
@@ -213,7 +207,6 @@ std::string fit(const Recording & recording, const Path & path, Leg & leg)
   return "";
 }
 
-// Everything about a leg that does not need the fit.
 std::string check(const Recording & recording, const Path & path, Leg & leg)
 {
   if (leg.distance < kMinDistance) {
@@ -279,7 +272,7 @@ double mean(const std::vector<double> & values)
   for (const double v : values) {sum += v;}
   return sum / values.size();
 }
-}  // namespace
+}
 
 void Recording::add_odom(const Pose & pose) {add(odom, pose, clock_stepped);}
 void Recording::add_scan(const Pose & pose) {add(scans, pose, clock_stepped);}
@@ -287,7 +280,7 @@ void Recording::add_scan(const Pose & pose) {add(scans, pose, clock_stepped);}
 std::vector<std::string> missing_topics(const Recording & recording, int64_t from, int64_t to)
 {
   std::vector<std::string> out;
-  const std::pair<const char *, double> needed[] = {  // lowest usable rate, Hz
+  const std::pair<const char *, double> needed[] = {  // Hz
     {"/scan", 5}, {"/scan_odom", 5}, {"/scan_odom/quality", 5}, {"/odom", 40},
     {"/localization/odom", 10}};
   for (const auto & [topic, rate] : needed) {
@@ -341,7 +334,7 @@ std::vector<Leg> find_legs(const Recording & recording)
       furthest = std::max(furthest, std::hypot(p.x - a[0], p.y - a[1]));
       leg.peak = std::max(leg.peak, path.speed(path.time(k)));
     }
-    if (furthest < 0.3) {continue;}  // a nudge, not an attempt
+    if (furthest < 0.3) {continue;}
     leg.distance = std::hypot(b[0] - a[0], b[1] - a[1]);
     leg.ux = (b[0] - a[0]) / std::max(leg.distance, 1e-9);
     leg.uy = (b[1] - a[1]) / std::max(leg.distance, 1e-9);
@@ -369,7 +362,6 @@ int count(const std::vector<Leg> & legs, bool forward)
 Verdict judge(const Recording & recording, const std::vector<Leg> & legs, int per_direction)
 {
   Verdict out;
-  // Simulated clocks start at zero; no wall clock reads before 2001.
   constexpr int64_t kFirstWallStamp = 1'000'000'000'000'000'000;
   for (const auto * poses : {&recording.odom, &recording.scans}) {
     if (!poses->empty() && poses->front().stamp < kFirstWallStamp) {
@@ -410,7 +402,7 @@ Verdict judge(const Recording & recording, const std::vector<Leg> & legs, int pe
   const double n = all.size(), centre = mean(all);
   double squares = 0;
   for (const double delay : all) {squares += (delay - centre) * (delay - centre);}
-  // Student's t at 95%, from 1 degree of freedom; large enough counts use the last.
+  // Student's t, 95%, by degrees of freedom.
   constexpr double kT[] = {12.71, 4.30, 3.18, 2.78, 2.57, 2.45, 2.36, 2.31, 2.26, 2.23};
   const size_t freedom = std::max<size_t>(all.size() - 1, 1);
   const double t = kT[std::min(freedom, std::size(kT)) - 1];
@@ -418,7 +410,6 @@ Verdict judge(const Recording & recording, const std::vector<Leg> & legs, int pe
   out.forward = mean(ways[1]);
   out.back = mean(ways[0]);
   out.offset = (out.forward + out.back) / 2;
-  // A difference between directions is not scatter; carry half of it as well.
   out.uncertainty = std::max({scatter, 1.96 * std::sqrt(formal) / n,
         std::abs(out.forward - out.back) / 2});
   if (out.uncertainty > kMaxUncertainty) {
@@ -433,7 +424,7 @@ double along_track_error(
 {
   const Path path(recording.odom);
   std::vector<double> before, after;
-  std::vector<std::array<double, 2>> cruise;  // time, difference
+  std::vector<std::array<double, 2>> cruise;
   for (const Pose & pose : fused) {
     const double t = (pose.stamp - recording.odom.front().stamp) * 1e-9;
     if (t < leg.start - kMargin || t > leg.end + kMinRest) {continue;}
@@ -442,7 +433,7 @@ double along_track_error(
       leg.scale * along(leg, wheel[0], wheel[1]) - leg.drift * (t - leg.start);
     if (t < leg.start) {
       before.push_back(difference);
-    } else if (t > leg.end + kMargin) {  // the filter has settled again
+    } else if (t > leg.end + kMargin) {
       after.push_back(difference);
     } else if (path.speed(t) > 0.8 * leg.peak) {
       cruise.push_back({t, difference});
@@ -458,4 +449,4 @@ double along_track_error(
   }
   return sum / cruise.size();
 }
-}  // namespace sentry_localization::scan_timing
+}

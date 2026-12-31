@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Exercise the installed saver with a fake serialization backend; no robot."""
-
 import json
 import os
 from pathlib import Path
@@ -31,7 +29,6 @@ from slam_toolbox.srv import SerializePoseGraph
 
 @pytest.fixture
 def saver(tmp_path):
-    """Keep every test's DDS graph and subprocess isolated and bounded."""
     previous = os.environ.get('ROS_DOMAIN_ID')
     os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
     rclpy.init()
@@ -80,7 +77,6 @@ def saver(tmp_path):
         if mutate:
             mutate(grid)
         publisher.publish(grid)
-        # Wait for DDS delivery to the separate saver process.
         until = time.monotonic() + 0.1
         wait(lambda: time.monotonic() >= until)
         return grid
@@ -94,7 +90,6 @@ def saver(tmp_path):
     try:
         wait(client.service_is_ready)
         wait(lambda: publisher.get_subscription_count() > 0)
-        # An empty destination checks map delivery and backend discovery without saving.
         minimum = node.get_clock().now().to_msg()
         publish()
         probe = None
@@ -106,7 +101,6 @@ def saver(tmp_path):
                 probe = client.call_async(SaveMap.Request(minimum_stamp=minimum))
                 probe_started = time.monotonic()
             if not probe.done():
-                # Discovery can drop an early response; retain the outer deadline.
                 if time.monotonic() - probe_started >= 1.0:
                     probe.cancel()
                     probe = None
@@ -142,7 +136,6 @@ def saver(tmp_path):
 
 @pytest.mark.parametrize('validated', [False, True])
 def test_valid_bundle_and_no_overwrite(saver, tmp_path, validated):
-    """Publish both representations and caller verdict, and preserve an existing bundle."""
     _, behavior, request, wait, _ = saver
     future = request(validated=validated)
     wait(future.done)
@@ -162,7 +155,6 @@ def test_valid_bundle_and_no_overwrite(saver, tmp_path, validated):
 
 @pytest.mark.parametrize('result,files', [(1, True), (0, False)])
 def test_backend_failure_never_publishes(saver, tmp_path, result, files):
-    """Service success without graph files cannot create a successful save marker."""
     _, behavior, request, wait, _ = saver
     behavior.update(result=result, files=files)
     future = request()
@@ -173,7 +165,6 @@ def test_backend_failure_never_publishes(saver, tmp_path, result, files):
 
 
 def test_reset_stamp_rejects_cached_map(saver, tmp_path):
-    """A caller's reset boundary excludes even a recently published pre-reset grid."""
     node, behavior, _, wait, publish = saver
     publish()
     minimum = node.get_clock().now().to_msg()
@@ -188,14 +179,12 @@ def test_reset_stamp_rejects_cached_map(saver, tmp_path):
 
 
 def test_timeout_and_busy(saver, tmp_path):
-    """Timeout responds promptly, retains exclusion, and cleans up on a late reply."""
     node, behavior, request, wait, _ = saver
     behavior['delay'] = 1.0
     client = node.create_client(SaveMap, '/map_autosaver/save_now')
     wait(client.service_is_ready)
     minimum = node.get_clock().now().to_msg()
     first = request(minimum=minimum)
-    # Dispatch a competing request before spinning the blocking fake backend.
     second = client.call_async(SaveMap.Request(
         directory=str(tmp_path / 'other'), minimum_stamp=minimum))
     wait(first.done)
@@ -215,7 +204,6 @@ def test_timeout_and_busy(saver, tmp_path):
 
 @pytest.mark.parametrize('invalid', ['frame', 'empty', 'unknown', 'resolution', 'future'])
 def test_invalid_occupancy_never_serializes(saver, tmp_path, invalid):
-    """Reject invalid occupancy content before asking the backend to write files."""
     node, behavior, _, wait, publish = saver
     client = node.create_client(SaveMap, '/map_autosaver/save_now')
     wait(client.service_is_ready)
@@ -243,7 +231,6 @@ def test_invalid_occupancy_never_serializes(saver, tmp_path, invalid):
 
 
 def test_destination_created_during_serialization(saver, tmp_path):
-    """Atomic publication cannot replace even a newly created empty directory."""
     _, behavior, request, wait, _ = saver
     behavior['collision'] = True
     future = request()

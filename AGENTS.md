@@ -1,23 +1,10 @@
 # sentry_localization
 
-Follow [workspace rules](../AGENTS.md) and [CI](../docs/CI.md).
-Read [tuning rationale](README.md#notes) before changing YAML.
-Launch through `thornbots_pkg`'s `auto.launch.py`, never alongside it separately.
-Rebuild copied configs with `--symlink-install`; verify installed YAML when
-an edit appears ineffective. Container overlay checks live in the Docker skill.
+Read the [README](README.md); its [constraints](README.md#constraints) before changing any YAML value or
+launch parameter. Launch through `thornbots_pkg`'s `auto.launch.py`, never beside it.
 
-## Scope
-
-Own SLAM/AMCL/EKF and their tuning; hardware, URDF and relay belong to
-`thornbots_pkg`. See [interfaces](README.md#contract-with-thornbots_pkg).
-
-## Testing
-
-Rerun [drift/EKF suites](../sim/README.md#more-on-the-tests) after backend/noise
-changes; rf2o changes also need `scan_degraded` and `drift_correction` at 0.15 slip.
-Sim/bench runs need no [approval](../AGENTS.md#containers-and-runs).
-
-## Open
-
-Software commitments: [ROADMAP](../docs/ROADMAP.md#additional-mini-work).
-Physical validation: [ROBOT_TESTS](../docs/ROBOT_TESTS.md#consolidated-hardware-checks).
+- Owns SLAM, AMCL, the EKF and their tuning, including rf2o's. Hardware, URDF and the MCB relay are in
+  `thornbots_pkg`.
+- Build with `--symlink-install`, and check the installed YAML when an edit seems to do nothing.
+- After a backend or noise change, run the [sim drift suite](../sim/README.md#suites). After
+  an rf2o change also run `scan_degraded`, and `drift_correction` at 0.15 slip.

@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Optional full corrected-field reproduction; explicitly supply FIELD_MAP_WORLD."""
 import importlib.util
 import os
 from pathlib import Path
@@ -22,7 +21,6 @@ field_map = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(field_map)
 
 
-# Free floor south of the Central Wall; (0, 0) is inside its base (README "Saved map").
 SEED = (0.0, -2.5)
 
 

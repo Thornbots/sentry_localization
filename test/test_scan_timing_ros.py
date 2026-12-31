@@ -12,8 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Time real rf2o on lidar sweeps of a driven robot with scan_timing_test, live and from its bag."""
-
 import math
 import os
 from pathlib import Path
@@ -37,9 +35,9 @@ SWEEP = 0.088  # s
 RAYS = 720
 SPEED, ACCELERATION, DISTANCE, REST = 2.5, 4.0, 2.8, 1.2
 LEG = DISTANCE / SPEED + SPEED / ACCELERATION + REST
-WHEEL_SCALE, WHEEL_DRIFT = 1.03, 0.01  # /odom over-reads, and creeps (m/s)
+WHEEL_SCALE, WHEEL_DRIFT = 1.03, 0.01  # factor, m/s
 LIDAR = (-0.105, -0.193, 0.59)  # in root: x, y, yaw
-# Walls and boxes as (x1, y1, x2, y2); the robot drives along x from the origin.
+# x1, y1, x2, y2
 WALLS = np.array([
     (-2.5, -2.2, 5.5, -2.2), (5.5, -2.2, 5.5, 3.1), (5.5, 3.1, -2.5, 3.1), (-2.5, 3.1, -2.5, -2.2),
     (0.5, 1.6, 1.4, 1.6), (0.5, 1.6, 0.5, 2.3), (1.4, 1.6, 1.4, 2.3),
@@ -52,7 +50,6 @@ def executable(package, name):
 
 
 def truth(t):
-    """Return the distance along x, t seconds after the first leg starts."""
     if t <= 0:
         return 0.0
     leg, u = int(t // LEG), t % LEG
@@ -70,19 +67,11 @@ def truth(t):
 
 
 class Robot:
-    """
-    A driving robot whose lidar measures each ray at its own time.
-
-    The driver stamps the scan delay seconds before mid-sweep. With sweeping False every ray is
-    measured at mid-sweep, so the delay to find is exactly that. In a real sweep rf2o's position
-    is true when the rays that see walls across the path were measured, not at mid-sweep.
-    """
-
     def __init__(self, delay, sweeping):
         self.stamp_in_sweep = SWEEP / 2 - delay
         self.sweeping = sweeping
-        self.scan_path = []  # rf2o's (stamp, x)
-        self.leg_start = math.inf  # ROS seconds
+        self.scan_path = []  # (stamp, x)
+        self.leg_start = math.inf  # ROS s
         self.stopping = False
         self.random = np.random.default_rng(1)
         rclpy.init()
@@ -110,7 +99,6 @@ class Robot:
         self.scan_path.append((stamp.sec + stamp.nanosec * 1e-9, odom.pose.pose.position.x))
 
     def rf2o_delay(self):
-        """Return how long after its stamp rf2o's position was true, from the known path."""
         stamps, x = np.array(self.scan_path).T
         driving = (stamps > self.leg_start - 0.5) & (stamps < self.leg_start + 6 * LEG)
         stamps, x = stamps[driving], x[driving]
@@ -145,7 +133,6 @@ class Robot:
         self.tf.publish(TFMessage(transforms=[mount]))
 
     def publish_scan(self, start):
-        """Publish the sweep that began at start; rays are in reverse of measurement order."""
         fraction = np.arange(RAYS)[::-1] / RAYS if self.sweeping else np.full(RAYS, 0.5)
         x = np.array([truth(start + f * SWEEP - self.leg_start) for f in fraction]) + LIDAR[0]
         y = LIDAR[1]
@@ -191,7 +178,6 @@ class Robot:
 
 @pytest.fixture
 def stack(request, monkeypatch, tmp_path):
-    """Run the robot with real rf2o and the default (fix off) EKF, as the launch does."""
     monkeypatch.setenv('ROS_DOMAIN_ID', str(100 + os.getpid() % 97))
     robot = Robot(*request.param)
     starts = [item for name in ('red_start_x', 'red_start_y', 'blue_start_x', 'blue_start_y')
@@ -281,7 +267,6 @@ def test_no_lidar_node_or_bag_or_topics_gives_no_number(tmp_path):
     empty = {'ROS_DOMAIN_ID': str(100 + os.getpid() % 97)}
     rejected(['--out', tmp_path / 'a'], empty, 'cannot read stamp_from_first_sample')
     rejected(['--bag', tmp_path / 'none', '--out', tmp_path / 'b'], empty, 'cannot read')
-    # Recorded, but nothing was published.
     rejected(['--out', tmp_path / 'c', '--stamp-mode', 'now', '--timeout', 4], empty,
              'none of the topics|cannot read')
 

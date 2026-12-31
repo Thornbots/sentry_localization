@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Exercise the seed gate and EKF handoff without a ROS installation."""
 
 import importlib.machinery
 import importlib.util
@@ -58,7 +57,6 @@ def test_seed_retains_actual_raw_xy_and_heading_fixed_state():
 
 
 def fake_ros(monkeypatch, messages):
-    """Model a spinning ROS clock and queued raw odometry callbacks."""
     node = NS(destroyed=False, destroyed_subscriptions=[], callbacks={},
               now_ns=10_000_000_000, errors=[])
     node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=node.now_ns))
@@ -117,7 +115,7 @@ def test_team_gate_adds_start_to_raw_displacement_after_assignment(monkeypatch, 
         ('/dji_serial_bridge/ref_sys', NS(robot_id=0, is_on_blue_team=not blue), 10_000_000_000),
         odom(x=0),
         ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=blue), 10_100_000_000),
-        ('/odom', odom(x=0), 10_100_000_000),  # Captured before assignment.
+        ('/odom', odom(x=0), 10_100_000_000),
         ('/odom', odom(nanos=200_000_000, x=start), 10_200_000_000),
         ('/odom', odom(nanos=200_000_000, x=0, y=0.301), 10_200_000_000),
         ('/odom', odom(nanos=200_000_000, x=0.2, y=-0.1), 10_200_000_000),
@@ -144,7 +142,7 @@ def test_backend_exec_waits_for_first_valid_team_then_sets_only_team_prior(
     executed = []
 
     def execute(command):
-        assert messages == []  # AMCL cannot exist before valid REF_SYS is consumed.
+        assert messages == []
         assert node.destroyed
         executed.append((command[0], command))
         return 0
@@ -196,7 +194,6 @@ def test_wall_timeout_with_stopped_ros_clock_never_starts_ekf(monkeypatch, capsy
 
 
 def displaced_run(monkeypatch, messages, seconds_per_poll=10.0):
-    """Run the EKF gate on a wall clock that passes the 15 s deadline many times over."""
     node = fake_ros(monkeypatch, messages)
     clock = NS(now=0.0)
 
@@ -227,14 +224,13 @@ def later_odom(step, x):
 
 
 def test_restart_two_metres_from_zero_keeps_the_launch_up_without_navigation(monkeypatch):
-    # Then the MCB link goes quiet: still no exit, since a restart could not seed either.
     messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 8)],
                 *[odom(seconds=1)] * 5]
     node, code, executed = displaced_run(monkeypatch, messages)
     assert messages == []
-    assert code == 0  # stopped by the end of the run, not by a timeout
+    assert code == 0
     assert executed == []
-    assert 1 < len(node.errors) < 7  # repeated, but throttled
+    assert 1 < len(node.errors) < 7
     assert all('NAVIGATION UNAVAILABLE' in text and '2.00 m' in text for text in node.errors)
 
 
@@ -248,7 +244,6 @@ def test_displaced_restart_seeds_after_returning_to_zero(monkeypatch):
 
 
 def test_late_team_after_driving_never_guesses_the_field_position(monkeypatch):
-    # Near zero before assignment does not vouch: the robot may have booted in the pit.
     before = [('/odom', odom(x=x), 10_000_000_000) for x in (0.0, 1.0, 2.0)]
     messages = [*before, ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)]]
     node, code, executed = displaced_run(monkeypatch, messages)
@@ -292,7 +287,6 @@ def test_exec_preserves_launch_configuration_and_overrides_only_seed(monkeypatch
 
 
 def load_launch(monkeypatch, path):
-    """Capture launch actions while exercising the real launch factory."""
     class Action:
         def __init__(self, *args, **kwargs):
             self.args = args
@@ -392,7 +386,6 @@ def test_launch_only_saved_localization_gets_team_map_prior_mapping_keeps_zero(m
     for mapping in (loaded_mapping, blank_mapping):
         assert mapping.kwargs['executable'] == 'localization_backend'
         assert mapping.kwargs['arguments'] == ['slam']
-    # The team start is a root pose, which slam_toolbox needs as its lidar base_frame's.
     assert localization.kwargs['parameters'][1]['start_pose_frame'] == 'root'
     for mapping in (loaded_mapping, blank_mapping):
         assert 'start_pose_frame' not in mapping.kwargs['parameters'][1]
@@ -502,7 +495,6 @@ def test_supervision_propagates_child_signal(monkeypatch):
 
 
 def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
-    # Raw /odom near zero proves nothing after driving: slip can hide metres.
     messages = [ASSIGNED, later_odom(1, 0.1)]
     fake_ros(monkeypatch, messages)
     monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
@@ -513,7 +505,7 @@ def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
     assert gate.main(arguments) == 0
     assert messages == []
     assert 'disabled_at_startup:=true' not in runs[0][0]
-    (tmp_path / 'ekf_seeded').touch()  # it published
+    (tmp_path / 'ekf_seeded').touch()
 
     monkeypatch.setitem(sys.modules, 'rclpy', None)  # a raw seed would need to import it
     assert gate.main(arguments) == 0
@@ -543,7 +535,7 @@ def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_
     arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
                               '--run-directory', str(tmp_path)]
     assert gate.main(arguments) == 0
-    (tmp_path / 'amcl_seeded').touch()  # it published
+    (tmp_path / 'amcl_seeded').touch()
     assert gate.main(arguments) == 0
     assert f'initial_pose.x:={STARTS[0][0]}' in commands[0]
     assert commands[1][-2:] == ['-p', 'resume:=true']
@@ -551,7 +543,6 @@ def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_
 
 
 def supervised_run(monkeypatch, outputs):
-    """Fake run_supervised: the child publishes `outputs` on its output topic, then exits."""
     commands = []
 
     def supervise(command, while_starting=None):
@@ -605,7 +596,6 @@ def test_only_an_amcl_that_published_is_resumed(monkeypatch, tmp_path, published
 
 
 def test_each_launch_gets_its_own_run_directory(monkeypatch):
-    # So a marker left behind by a killed launch is never read by the next one.
     def run_directory():
         actions, _ = load_launch(
             monkeypatch, Path(__file__).parents[1] / 'launch/localization.launch.py')

@@ -1,82 +1,46 @@
 amcl:
   ros__parameters:
-    # Frames match the rest of thornbots_pkg's TF tree (see slam.yaml's
-    # equivalent comment) -- odom_frame_id/base_frame_id/global_frame_id
-    # are overridden again from auto.launch.py to stay in sync with the
-    # odom_frame launch arg; the values below are just this file's own
-    # standalone defaults (e.g. for running amcl directly, outside the
-    # launch file).
     odom_frame_id: nav_odom
     base_frame_id: root
     global_frame_id: map
     scan_topic: /scan
 
-    # Chassis is holonomic -- translates in x/y without needing to
-    # rotate to move -- so nav2_amcl's default
-    # DifferentialMotionModel (rotate-then-translate odometry noise) is
-    # the wrong shape for this robot. OmniMotionModel adds a dedicated
-    # strafe noise term instead.
     robot_model_type: "nav2_amcl::OmniMotionModel"
-    # alpha1-5: 0.0875 (stock 0.2). Lower values (tried 0.05) crash amcl
-    # via a pf_kdtree particle-diversity bug; 0.0875 is the lowest
-    # binary-searched step that doesn't. See README.md Notes for the
-    # crash signature and retuning steps.
+    # Lower values crash amcl (pf_kdtree assertion); see README.
     alpha1: 0.0875
     alpha2: 0.0875
     alpha3: 0.0875
     alpha4: 0.0875
     alpha5: 0.0875
 
-    # Matches slam.yaml's minimum_travel_distance/minimum_travel_heading
-    # -- same reasoning: small update thresholds so AMCL reacts promptly
-    # to slip events (e.g. the arena's "Bumpy Road" zone) instead of
-    # waiting for a large accumulated move since the last update.
     update_min_d: 0.1
     update_min_a: 0.05
 
-    # seeded_ekf --backend amcl supplies the first valid referee team's prior.
-    # Direct backend launches have no guessed initial pose.
     set_initial_pose: false
 
-    # A2M8 range is 0.05-12 m. The 0.15 floor is a margin, as in slam.yaml.
+    # m; not the A2M8's 0.05: the self-filter may miss close body returns.
     laser_min_range: 0.15
     laser_max_range: 12.0
 
-    # Sensor and particle-filter model. The entries carrying their own
-    # comment below (sigma_hit, do_beamskip, min/max_particles) are tuned
-    # against this robot/map; the rest are stock nav2 defaults.
     laser_model_type: likelihood_field
     max_beams: 180
     laser_likelihood_max_dist: 2.0
     lambda_short: 0.1
-    # sigma_hit: 0.08 (was stock 0.2) -- likelihood field's positional
-    # precision, sharpened to match the sim lidar's higher resolution.
-    # See README.md Notes for derivation and retuning caveats.
     sigma_hit: 0.08
     z_hit: 0.5
     z_max: 0.05
     z_rand: 0.5
     z_short: 0.05
-    # do_beamskip: true (was false, stock) -- excludes beams disagreeing
-    # with the map-predicted likelihood from weight updates. Didn't fix
-    # the wobble it was tried for, but kept as real-world obstacle
-    # robustness. See README.md Notes for tuning history.
     do_beamskip: true
     beam_skip_distance: 0.5
     beam_skip_error_threshold: 0.9
     beam_skip_threshold: 0.3
-    # min/max_particles: 1000/3000 (was 500/2000), a moderate step to damp
-    # map->nav_odom wobble without exceeding max_beams' real-time budget --
-    # see README.md Notes for the full tuning history.
     min_particles: 1000
     max_particles: 3000
     pf_err: 0.05
     pf_z: 0.99
     recovery_alpha_fast: 0.0
     recovery_alpha_slow: 0.0
-    # resample_interval: 2 (was 1) -- halves how often resampling injects
-    # its own particle-cloud variance, given update_min_d/a's tight
-    # 0.1m/0.05rad thresholds. See README.md Notes for tuning history.
     resample_interval: 2
     save_pose_rate: 0.5
     first_map_only: false

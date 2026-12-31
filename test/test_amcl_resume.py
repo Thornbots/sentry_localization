@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Kill the real AMCL backend after driving on the shipped map and check where it resumes."""
 
 import math
 from pathlib import Path
@@ -33,8 +32,6 @@ BEAMS = 240
 
 
 class Robot:
-    """Drives on clean_map with a navigation estimate that drifts from the truth."""
-
     def __init__(self, run_directory):
         self.run_directory = run_directory
         rclpy.init()
@@ -43,8 +40,8 @@ class Robot:
         self.truth = START.copy()
         self.drift = np.zeros(2)
         self.processes = {}
-        self.poses = []  # (error, std-dev) of every /amcl_pose
-        self.map_poses = []  # error of every usable /localization/map_odom
+        self.poses = []  # (error, std-dev)
+        self.map_poses = []
         self.referee = self.node.create_publisher(
             RefSysStatus, '/dji_serial_bridge/ref_sys', qos_profile_sensor_data)
         self.tf = self.node.create_publisher(TFMessage, '/tf', 100)
@@ -102,7 +99,6 @@ class Robot:
         return np.where(hit.any(axis=1), steps[hit.argmax(axis=1)], np.inf)
 
     def run(self, seconds, goal=None, speed=1.0):
-        """Publish TF and navigation at 50 Hz and scans at 10 Hz, driving to the goal."""
         self.poses.clear()
         self.map_poses.clear()
         end = time.monotonic() + seconds
@@ -168,7 +164,7 @@ def robot(tmp_path):
 
 def test_amcl_killed_after_moving_resumes_where_the_robot_is(robot):
     robot.kill('amcl')
-    robot.run(2.0, goal=DOORWAY + [2.0, 0.0])  # keeps driving; 2 s is launch's delay
+    robot.run(2.0, goal=DOORWAY + [2.0, 0.0])
     robot.start_amcl()
     robot.run(6.0, goal=DOORWAY + [2.0, 0.0])
     assert robot.poses, 'AMCL never resumed'
@@ -191,7 +187,7 @@ def test_amcl_without_a_recent_map_pose_stays_unlocalized(robot, lost):
     robot.run(8.0)
     assert robot.poses == [] and robot.map_poses == []
 
-    pose = PoseWithCovarianceStamped()  # the operator's way out
+    pose = PoseWithCovarianceStamped()
     pose.header.frame_id = 'map'
     pose.header.stamp = robot.node.get_clock().now().to_msg()
     pose.pose.pose.position.x, pose.pose.pose.position.y = (robot.truth + [0.1, 0.1]).tolist()

@@ -11,7 +11,6 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-// Synthetic drives with a known delay: the fit must recover it, or give no number.
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -33,22 +32,21 @@ int64_t stamp(double t) {return kEpoch + std::llround(t * 1e9);}
 
 struct Drive
 {
-  double delay = 0.022;            // s from scan stamp to when the position was true
-  double wheel_scale = 1.05, wheel_drift = 0.02;  // /odom reads this much long, and creeps (m/s)
+  double delay = 0.022;            // s
+  double wheel_scale = 1.05, wheel_drift = 0.02;  // factor, m/s
   double speed = 2.5, distance = 3.0, acceleration = 4.0, rest = 1.2;
-  double heading = 0.4;            // rad, direction of the legs
-  double stamp_jitter = 0.003;     // s, standard deviation
+  double heading = 0.4;            // rad
+  double stamp_jitter = 0.003;     // s
   int legs = 6;
   bool one_way = false, twist = true;
   unsigned seed = 1;
-  std::function<double(int)> leg_delay = [](int) {return 0.0;};      // added per leg
-  std::function<double(double)> head = [](double) {return 0.3;};     // yaw at a time
+  std::function<double(int)> leg_delay = [](int) {return 0.0;};      // s by leg
+  std::function<double(double)> head = [](double) {return 0.3;};     // rad at a time
 
   double length() const {return distance / speed + speed / acceleration + rest;}
   double duration() const {return 2.0 + legs * length() + 1.0;}
   int leg(double t) const {return static_cast<int>(std::floor((t - 2.0) / length()));}
 
-  // Distance along the line, of a trapezoidal speed profile each way.
   double truth(double t) const
   {
     const int k = leg(t);
@@ -111,7 +109,7 @@ void expect_rejected(const Recording & recording, const std::string & reason)
   const Verdict verdict = measure(recording);
   EXPECT_NE(verdict.problem.find(reason), std::string::npos) << "got: " << verdict.problem;
 }
-}  // namespace
+}
 
 class KnownDelay : public testing::TestWithParam<double> {};
 
@@ -153,7 +151,6 @@ TEST(ScanTiming, UncertaintyCoversTheError)
 
 TEST(ScanTiming, FailedMatchesDoNotBiasTheResult)
 {
-  // rf2o advances a failed match by /odom's motion, which carries no delay.
   Drive drive;
   drive.delay = 0.044;
   Recording recording = drive.record();
@@ -176,7 +173,7 @@ TEST(ScanTiming, FailedMatchesDoNotBiasTheResult)
 TEST(ScanTiming, RejectsLegsThatCannotBeTimed)
 {
   Drive slow;
-  slow.speed = 1.5;  // the wheels over-read it
+  slow.speed = 1.5;
   expect_rejected(slow.record(), "peak speed 1.6 m/s, need 2");
   Drive small;
   small.distance = 1.6;
@@ -192,7 +189,7 @@ TEST(ScanTiming, RejectsLegsThatCannotBeTimed)
   hurried.rest = 0.1;
   expect_rejected(hurried.record(), "0 legs one way and 0 back counted");
   Drive turning;
-  turning.head = [](double t) {return 3.1 + 0.2 * std::sin(t);};  // across the +-pi wrap
+  turning.head = [](double t) {return 3.1 + 0.2 * std::sin(t);};
   expect_rejected(turning.record(), "the head turned");
   Drive parked;
   parked.legs = 0;
@@ -228,7 +225,7 @@ TEST(ScanTiming, RejectsBadRecordings)
   stepped.add_odom({kEpoch, 0, 0, 0, 0});
   expect_rejected(stepped, "stamps went backwards");
 
-  Recording simulated;  // the same good drive, stamped from zero
+  Recording simulated;
   const Recording wall = Drive().record();
   auto from_zero = [](Pose p) {p.stamp -= kEpoch; return p;};
   for (const Pose & p : wall.odom) {simulated.add_odom(from_zero(p));}
@@ -246,7 +243,7 @@ TEST(ScanTiming, RejectsWheelSlipInsideALeg)
   Recording recording = Drive().record();
   Drive drive;
   double slip = 0;
-  for (Pose & p : recording.odom) {  // 15 cm lost at once in the middle of every leg
+  for (Pose & p : recording.odom) {
     const double t = (p.stamp - kEpoch) * 1e-9 - 2.0;
     if (t > 0) {slip = 0.15 * std::floor(t / drive.length() + 0.6);}
     p.x += std::cos(drive.heading) * slip;
@@ -276,7 +273,7 @@ TEST(ScanTiming, NamesMissingTopics)
   EXPECT_TRUE(missing_topics(recording, from, to).empty());
   recording.arrivals.erase("/scan_odom/quality");
   auto & odom = recording.arrivals["/odom"];
-  odom.resize(odom.size() / 8);  // stops
+  odom.resize(odom.size() / 8);
   const auto missing = missing_topics(recording, from, to);
   ASSERT_EQ(missing.size(), 2U);
   EXPECT_EQ(missing[0], "/scan_odom/quality (nothing received)");

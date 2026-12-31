@@ -6,7 +6,6 @@
 # Unless required by applicable law or agreed to in writing, software distributed under the License
 # is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Standalone CAD raster regressions and independent saved-map decoding."""
 import importlib.util
 from itertools import permutations
 from pathlib import Path
@@ -25,7 +24,6 @@ SPEC.loader.exec_module(field_map)
 
 
 def decode_saved(name):
-    """Decode saved grayscale using YAML/Nav2 trinary rules, independently of generator."""
     meta = yaml.safe_load((ROOT / f'map/{name}.yaml').read_text())
     with Image.open(ROOT / 'map' / meta['image']) as image:
         if image.mode != 'L':
@@ -126,7 +124,6 @@ class FieldMapTest(unittest.TestCase):
         self.assertTrue(np.all(decoded[pixels == 0] == 100))
         self.assertTrue(np.all(decoded[pixels == 128] == -1))
         self.assertTrue(np.all(decoded[pixels == 254] == 0))
-        # (x, y, cell) at the 0.357 m slice; README "Saved map" lists what it sees.
         for x, y, cell in [(.08, 0, 100), (0, 0, -1), (.5, 0, 0),  # Central Wall base
                            (0, 1.6, 0), (0, 1.98, 100),  # under the Limbo Bar, its post
                            (-3, -2.5, 100), (3, -2.5, 100), (-3.5, -2.5, -1),  # 0.41 m tiers
@@ -173,7 +170,7 @@ class FieldMapTest(unittest.TestCase):
             u, v = corners[(i+1) % 4]
             triangles.extend([[[x, y, -1], [u, v, -1], [u, v, 1]],
                               [[x, y, -1], [u, v, 1], [x, y, 1]]])
-        triangles = np.array(triangles) + [3, 0, 0]  # enclosure no longer covers (0, 0)
+        triangles = np.array(triangles) + [3, 0, 0]
         with self.assertRaisesRegex(ValueError, 'leaks'):
             field_map.rasterize(triangles, 0, .1, [-2, -2], (40, 70))
         image = np.flipud(field_map.rasterize(triangles, 0, .1, [-2, -2], (40, 70), seed=(3, 0)))

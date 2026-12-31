@@ -58,7 +58,6 @@ std::string to_yaml(
 {
   const double yaw = 2.0 * std::atan2(qz, qw);
   char buf[256];
-  // %.6g matches Python's {:.6g}; the thresholds print via {} (shortest repr).
   std::snprintf(
     buf, sizeof(buf),
     "\nmode: trinary\nresolution: %.6g\norigin: [%.6g, %.6g, %.6g]\nnegate: 0\n"
@@ -113,4 +112,4 @@ void sync_path(const std::string & path)
   }
 }
 
-}  // namespace sentry_localization
+}

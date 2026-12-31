@@ -27,7 +27,6 @@ TOUCH_M = 1e-6
 
 
 def clip(polygon, axis, limit, keep_above):
-    """Clip a convex polygon to one side of an axis-aligned plane."""
     sign = 1.0 if keep_above else -1.0
     out = []
     for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
@@ -40,7 +39,6 @@ def clip(polygon, axis, limit, keep_above):
 
 
 def mark_polygon(grid, polygon, res, origin):
-    """Mark every cell the convex xy polygon enters, including a wall seen edge-on."""
     xy = (polygon[:, :2] - origin) / res
     touch = TOUCH_M / res
     low, high = xy.min(axis=0), xy.max(axis=0)
@@ -57,7 +55,6 @@ def mark_polygon(grid, polygon, res, origin):
 
 
 def project(triangles, z_min, z_max, res, origin, shape):
-    """Occupy every cell with collision geometry between z_min and z_max."""
     if not (np.isfinite([z_min, z_max, res]).all() and res > 0 and z_min < z_max):
         raise ValueError('invalid projection parameters')
     grid = np.zeros(shape, bool)
@@ -70,7 +67,6 @@ def project(triangles, z_min, z_max, res, origin, shape):
 
 
 def add_shapes(grid, shapes, team, res, origin):
-    """Mark the hand-added rectangles and discs that apply to one team."""
     height, width = grid.shape
     left = origin[0] + res * np.arange(width)
     low = origin[1] + res * np.arange(height)[:, None]
@@ -93,7 +89,6 @@ def add_shapes(grid, shapes, team, res, origin):
 
 
 def planning_grid(triangles, config, team, res, origin, shape):
-    """Occupancy with row zero at lowest y; floor the seed cannot reach is occupied."""
     grid = project(triangles, *config['height_band_m'], res, origin, shape)
     add_shapes(grid, config['added'], team, res, origin)
     row, col = np.floor((np.asarray(config['seed']) - origin) / res).astype(int)[::-1]
@@ -107,7 +102,6 @@ def planning_grid(triangles, config, team, res, origin, shape):
 
 
 def generate(world, config, meta, shape):
-    """Return each team's PGM image from the same world sim collides with."""
     validate_metadata(meta)
     triangles = load_world_triangles(world)
     images = {}

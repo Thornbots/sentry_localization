@@ -7,7 +7,6 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Verify stamped composition, one result per odometry input and the lockstep backend wait."""
 from contextlib import contextmanager
 import math
 from pathlib import Path
@@ -31,27 +30,19 @@ from std_msgs.msg import Header
 from std_srvs.srv import Empty
 from tf2_msgs.msg import TFMessage
 
-# Lockstep mode latches scans and answers: either may precede discovery.
 LATCHED = QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE,
                      durability=DurabilityPolicy.TRANSIENT_LOCAL)
 
 
 def private_names():
-    """Return a namespace no other test uses, and node arguments that keep the node in it."""
     base = f'/map_pose_test_{uuid.uuid4().hex}'
     return base, ['--ros-args', '-r', f'__ns:={base}', '-r', f'/tf:={base}/tf',
                   '-r', f'/tf_static:={base}/tf_static']
 
 
 class Handshake:
-    """
-    Round trips through the node, in place of guesses about discovery and load.
-
-    Create it after the test's subscriptions and call it once: our own matched counts show
-    only our side, and a volatile message the node publishes before it has found us is lost.
-    Discovery announces one participant's subscriptions in order, so once the client created
-    last gets its reply, the node knows the earlier ones.
-    """
+    # Create it after the test's subscriptions. Discovery announces one participant's subscriptions
+    # in order, so once the client created last gets its reply, the node knows the earlier ones.
 
     def __init__(self, node, base, wait):
         self.wait = wait
@@ -71,12 +62,6 @@ class Handshake:
         self.wait(replied)
 
     def after(self, publisher):
-        """
-        Wait until the node has handled everything published.
-
-        It has the messages once they are acknowledged, and its executor runs waiting
-        subscriptions before services.
-        """
         assert publisher.wait_for_all_acked(Duration(seconds=10))
         self()
 
@@ -139,15 +124,13 @@ def test_stamps_freshness_and_missing_transform():
         wait(lambda: odom.get_subscription_count() and backend.get_subscription_count()
              and subscription.get_publisher_count())
         handshake()
-        # Missing backend still produces an invalid result for the relay handshake.
         assert math.isnan(sample(1.).pose.pose.position.x)
         assert math.isnan(sample(2.).pose.pose.position.x)
-        # Continue ticks while service discovery completes, as a parked EKF does.
         for _ in range(20):
             if refreshes:
                 break
             sample(2.)
-        assert refreshes  # recover a missed initial backend publication
+        assert refreshes
         pose = PoseWithCovarianceStamped()
         pose.header.stamp, pose.header.frame_id = Time(sec=1, nanosec=500000000), 'test_map'
         pose.pose.pose.position.x, pose.pose.pose.position.y = 1., 2.
@@ -155,17 +138,16 @@ def test_stamps_freshness_and_missing_transform():
         pose.pose.covariance[0], pose.pose.covariance[7], pose.pose.covariance[35] = .04, .09, .01
         backend.publish(pose)
         flush(backend)
-        # No global TF has been published: derive correction at backend capture time.
         result = sample(2.1)
         assert abs(result.pose.pose.position.x - 1.) < 1e-9
         assert abs(result.pose.pose.position.y - 2.) < 1e-9
         assert abs(result.pose.covariance[0] - .04) < 1e-9
-        assert math.isnan(sample(3.).pose.pose.position.x)  # stale backend covariance
+        assert math.isnan(sample(3.).pose.pose.position.x)
         pose.header.stamp = Time(sec=5)
         backend.publish(pose)
         flush(backend)
-        assert math.isnan(sample(4.5).pose.pose.position.x)  # future covariance
-        assert math.isnan(sample(.5).pose.pose.position.x)  # clock reset
+        assert math.isnan(sample(4.5).pose.pose.position.x)
+        assert math.isnan(sample(.5).pose.pose.position.x)
     finally:
         process.send_signal(signal.SIGINT)
         try:
@@ -188,7 +170,6 @@ def test_lockstep_backend_results_wait_for_answered_scans():
     node.create_subscription(Header, f'{base}/scan_seen', seen.append, 100)
     odom = node.create_publisher(Odometry, f'{base}/local_pose', 10)
     results = node.create_publisher(PoseWithCovarianceStamped, f'{base}/scan_result', LATCHED)
-    # Lockstep mode reads the scan reliable and transient-local, as the sim latches /scan.
     scans = node.create_publisher(LaserScan, f'{base}/scan', QoSProfile(
         depth=10, reliability=ReliabilityPolicy.RELIABLE,
         durability=DurabilityPolicy.TRANSIENT_LOCAL))
@@ -252,28 +233,28 @@ def test_lockstep_backend_results_wait_for_answered_scans():
         wait(lambda: odom.get_subscription_count() and results.get_subscription_count()
              and scans.get_subscription_count() and subscription.get_publisher_count())
         handshake()
-        result(.9)  # the backend is live: an answer with no pose
+        result(.9)
         scan(1.)
         tick(1.)
-        tick(1.04)  # scan 1.0 is not due until 1.05
+        tick(1.04)
         wait(lambda: len(outputs) == 2)
         assert all(math.isnan(o.pose.pose.position.x) for o in outputs)
         tick(1.06)
         flush(odom)
-        assert len(outputs) == 2  # waits for the backend's answer to scan 1.0
+        assert len(outputs) == 2
         result(1., x=3.)
         wait(lambda: len(outputs) == 3)
         assert outputs[2].header.stamp == stamp(1.06)
         assert abs(outputs[2].pose.pose.position.x - 3.) < 1e-9
         scan(1.03)
-        result(1.03, x=7.)  # answered early, but not due until 1.08
+        result(1.03, x=7.)
         tick(1.07)
         wait(lambda: len(outputs) == 4)
         assert abs(outputs[3].pose.pose.position.x - 3.) < 1e-9
         tick(1.08)
         wait(lambda: len(outputs) == 5)
         assert abs(outputs[4].pose.pose.position.x - 7.) < 1e-9
-        assert not refreshes  # the backend refreshes itself in this mode
+        assert not refreshes
     finally:
         process.send_signal(signal.SIGINT)
         try:
@@ -291,7 +272,6 @@ def stamp(seconds):
 
 @contextmanager
 def adapter(lockstep=False, **extra):
-    """Run map_pose_publisher against this process's publishers."""
     rclpy.init()
     base, arguments = private_names()
     node = rclpy.create_node('map_pose_regression_test')
@@ -428,11 +408,10 @@ def test_nonfinite_backend_pose_is_never_published():
                        (1.6, {'x': 9., 'orientation': (0., math.nan)}),
                        (1.7, {'x': 9., 'orientation': (1., math.inf)})]:
             a.answer(t, **bad)
-            assert_posed(a.sample(t), 1.)  # the last good sample stays usable
-        assert_unavailable(a.sample(2.5))  # until it ages out
+            assert_posed(a.sample(t), 1.)
+        assert_unavailable(a.sample(2.5))
         a.answer(2.5, x=4.)
         assert_posed(a.sample(2.6), 4.)
-        # Finite inputs whose correction overflows.
         a.sample(3., x=-1e308)
         a.answer(3., x=1e308)
         assert_unavailable(a.sample(3.1))
@@ -443,7 +422,7 @@ def test_first_local_tick_keeps_the_buffered_backend_pose():
         a.answer(1., x=1.)
         assert_posed(a.sample(1.), 1.)
         assert_posed(a.sample(1.1), 1.)
-        assert_unavailable(a.sample(1.2, frame='other_nav'))  # a real frame change
+        assert_unavailable(a.sample(1.2, frame='other_nav'))
         a.answer(1.2, x=2.)
         assert_posed(a.sample(1.3, frame='other_nav'), 2.)
 
@@ -451,7 +430,7 @@ def test_first_local_tick_keeps_the_buffered_backend_pose():
 @pytest.mark.parametrize('answer_first', [True, False])
 def test_lockstep_first_due_tick_waits_for_the_first_answer(answer_first):
     with adapter(lockstep=True) as a:
-        assert_unavailable(a.sample(.9))  # no scan is due: nothing to wait for
+        assert_unavailable(a.sample(.9))
         a.scan(1.)
         if answer_first:
             a.answer(1., x=3.)
@@ -469,7 +448,7 @@ def test_lockstep_no_pose_answer_and_disconnect_release_ticks():
         a.scan(1.)
         a.tick(1.)
         assert not a.outputs
-        a.answer(1.)  # first answer, without a pose
+        a.answer(1.)
         a.wait(lambda: len(a.outputs) == 1)
         assert_unavailable(a.outputs[0])
         a.scan(1.1)
@@ -479,7 +458,7 @@ def test_lockstep_no_pose_answer_and_disconnect_release_ticks():
         a.wait(lambda: len(a.outputs) == 2)
         assert_unavailable(a.outputs[1])
         a.scan(1.2)
-        assert_unavailable(a.sample(1.2))  # already disconnected: no wait
+        assert_unavailable(a.sample(1.2))
 
 
 def test_map_covariance_rotates_the_position_yaw_terms():
@@ -493,7 +472,6 @@ def test_map_covariance_rotates_the_position_yaw_terms():
 
 
 def lidar_mount(head):
-    """Return root->lidar for the default mount on a head at this yaw."""
     x, y, yaw = -.105, -.193, .5907
     c, s = math.cos(head), math.sin(head)
     return c*x - s*y, s*x + c*y, head + yaw
@@ -503,13 +481,12 @@ def test_lidar_backend_pose_is_converted_with_the_mount_at_its_stamp():
     with adapter(backend_frame='lidar') as a:
         assert_unavailable(a.sample(.9))
         a.mount(.9, *lidar_mount(0.))
-        # The head turns; the robot stays at (5.25, -3) in map with nav_odom at zero.
         at_scan = lidar_mount(.8)
         a.sample(1.)
         a.answer(1., x=5.25 + at_scan[0], y=-3. + at_scan[1], yaw=at_scan[2])
-        assert_unavailable(a.sample(1.05))  # TF does not reach the pose's stamp yet
+        assert_unavailable(a.sample(1.05))
         a.mount(1., *at_scan)
-        a.mount(1.1, *lidar_mount(1.2))  # the latest mount is not the one at the stamp
+        a.mount(1.1, *lidar_mount(1.2))
         result = a.sample(1.1, x=1.)
         assert_posed(result, 6.25)
         assert abs(result.pose.pose.position.y + 3.) < 1e-9
@@ -544,7 +521,6 @@ def spin_until(node, process, predicate, seconds=10):
 
 
 def test_lockstep_answer_sent_before_the_adapter_matched_is_not_lost():
-    """Physics is held for this tick, so no later scan would bring another answer."""
     rclpy.init()
     base, ros_args = private_names()
     node = rclpy.create_node('map_pose_late_match_test')
@@ -557,7 +533,7 @@ def test_lockstep_answer_sent_before_the_adapter_matched_is_not_lost():
         scan = LaserScan()
         scan.header.stamp, scan.header.frame_id = stamp(1.), 'lidar'
         scans.publish(scan)
-        answer = PoseWithCovarianceStamped()  # no pose, like AMCL before start_at_s
+        answer = PoseWithCovarianceStamped()
         answer.header.stamp = stamp(1.)
         results.publish(answer)
         process = run_node(
@@ -566,7 +542,6 @@ def test_lockstep_answer_sent_before_the_adapter_matched_is_not_lost():
             scan_seen_topic=f'{base}/scan_seen', backend_result_topic=f'{base}/scan_result')
         spin_until(node, process, lambda: odom.get_subscription_count()
                    and results.get_subscription_count() and scans.get_subscription_count())
-        # A tick before the latched scan is handled has nothing to wait for: it proves nothing.
         Handshake(node, base, lambda done: spin_until(node, process, done)).after(scans)
         tick = Odometry()
         tick.header.stamp, tick.header.frame_id = stamp(1.1), 'test_nav'
@@ -583,7 +558,6 @@ def test_lockstep_answer_sent_before_the_adapter_matched_is_not_lost():
 
 
 def test_amcl_latches_its_scan_answers():
-    """An answer AMCL sent before its reader existed still arrives."""
     rclpy.init()
     base, ros_args = private_names()
     node = rclpy.create_node('amcl_latched_answer_test')
@@ -602,7 +576,7 @@ def test_amcl_latches_its_scan_answers():
             PoseWithCovarianceStamped, f'{base}/amcl_result', answers.append, LATCHED)
         spin_until(node, process, lambda: answers)
         assert answers[0].header.stamp == scan.header.stamp
-        assert not answers[0].header.frame_id  # inactive: answered, with no pose
+        assert not answers[0].header.frame_id
     finally:
         stop(process)
         node.destroy_node()
