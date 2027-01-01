@@ -121,8 +121,8 @@ Tried in sim and no better, so don't retry without new evidence: AMCL `sigma_hit
 - Backends share a process with their lifecycle manager: split, `configure` races DDS discovery. Without
   the manager slam_toolbox never publishes `map->nav_odom`.
 - `fastdds_no_shm*.xml`: stale `/dev/shm/fastrtps_*` can hang a node at startup, deaf to SIGINT. Over shared
-  memory a restarted EKF or its gate can also stay deaf for good: running nodes keep writing to the deleted
-  port file of the process it replaced. Keep `maxInitialPeersRange` at 120, as in `thornbots_pkg`'s
+  memory a respawned node can also stay deaf for good: running nodes keep writing to the deleted port file of
+  the process it replaced. Every node that respawns uses them. Keep `maxInitialPeersRange` at 120, as in `thornbots_pkg`'s
   `fastdds_local.xml`, or pinned nodes with high participant ids miss each other.
 - `ekf_deterministic_order` needs the [fork](../robot_localization/README.md#thornbots-fork); apt ignores it.
 

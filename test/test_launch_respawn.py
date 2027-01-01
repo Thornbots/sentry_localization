@@ -127,11 +127,10 @@ def test_killed_nodes_restart_without_ending_the_launch(start):
 
 @pytest.mark.parametrize('remote_dds, profile', [
     ('false', 'fastdds_no_shm_local.xml'), ('true', 'fastdds_no_shm.xml')])
-def test_ekf_restart_path_avoids_shared_memory(start, remote_dds, profile):
-    names = ['ekf_filter_node', 'scan_navigation_publisher', 'ekf_input_publisher']
+def test_respawned_nodes_avoid_shared_memory(start, remote_dds, profile):
     stack = start(f'remote_dds:={remote_dds}')
-    stack.wait(names, 1)
-    for name in names:
+    stack.wait(RESPAWNED, 1)
+    for name in RESPAWNED:
         path, discovery = (stack.starts_dir / f'{name}.transport').read_text().split()
         assert (Path(path).name, discovery) == (profile, 'SYSTEM_DEFAULT')
 
