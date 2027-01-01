@@ -200,3 +200,7 @@ FIELD_MAP_WORLD=$PWD/../sim/world/ARCC_S2_3v3.sdf python3 -m pytest test/test_fi
 `map/planning_red`/`_blue` are only for [Nav2](../nav_pkg/README.md#nav2-planner); `clean_map` shows low
 platforms as free. Hand additions are in [`map/planning_map.yaml`](map/planning_map.yaml). Regenerate:
 `python3 tools/planning_map.py ../sim/world/ARCC_S2_3v3.sdf map`, then `test/test_planning_map.py`.
+
+## Licence
+
+[GPL 3.0](LICENSE) or later.
