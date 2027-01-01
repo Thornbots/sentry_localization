@@ -193,6 +193,7 @@ def generate_launch_description():
             remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
                         ('/localization/odom', '/localization/scan_odom'),
                         ('/localization/anchor_odom', '/localization/odom')],
+            additional_env=no_shm_env,
             **respawn,
         )
 
@@ -262,6 +263,7 @@ def generate_launch_description():
                 },
                 *override_files,
             ],
+            additional_env=no_shm_env,
             **respawn,
         )
         if context.launch_configurations.get('use_sim_time', '').lower() != 'true':

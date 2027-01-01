@@ -13,6 +13,7 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import os
 from pathlib import Path
 import subprocess
 import time
@@ -26,6 +27,10 @@ from rclpy.duration import Duration
 from rclpy.qos import qos_profile_sensor_data
 
 CONFIG = Path(__file__).parents[1] / 'config'
+# The launch file's no_shm_env: over shared memory a restarted process can stay deaf.
+os.environ.pop('ROS_LOCALHOST_ONLY', None)
+os.environ.update(FASTRTPS_DEFAULT_PROFILES_FILE=str(CONFIG / 'fastdds_no_shm_local.xml'),
+                  ROS_AUTOMATIC_DISCOVERY_RANGE='SYSTEM_DEFAULT')
 START = (-5.25, -3.0)
 ARGUMENTS = [item for name, value in (
     ('red_start_x', START[0]), ('red_start_y', START[1]),
