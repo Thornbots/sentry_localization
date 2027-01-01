@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -49,15 +50,18 @@ public:
       anchor_sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/localization/anchor_odom", 50, [this](nav_msgs::msg::Odometry::ConstSharedPtr msg) {
           anchor_.add_navigation(*msg);
+          if (waiting_) {retry();}
         });
       sub_ = create_subscription<nav_msgs::msg::Odometry>(
         "/odom", 10, [this, stamp_offset](
           nav_msgs::msg::Odometry::UniquePtr msg, const rclcpp::MessageInfo & info) {
           // Age counts from the scan; the anchor looks up navigation when the pose was true.
-          const rclcpp::Time stamp(msg->header.stamp);
-          const double age = (now() - stamp).seconds();
-          msg->header.stamp = stamp + stamp_offset;
-          anchored_callback(*msg, age, info);
+          const rclcpp::Time scan_stamp(msg->header.stamp, get_clock()->get_clock_type());
+          msg->header.stamp = scan_stamp + stamp_offset;
+          ScanAnchor::Source source{};
+          const auto & gid = info.get_rmw_message_info().publisher_gid.data;
+          std::copy_n(std::begin(gid), std::min(source.size(), std::size(gid)), source.begin());
+          anchored_callback({*msg, scan_stamp, source});
         });
       return;
     }
@@ -76,31 +80,50 @@ public:
   }
 
 private:
-  void anchored_callback(
-    const nav_msgs::msg::Odometry & msg, double age, const rclcpp::MessageInfo & info)
+  using ScanAnchor = sentry_localization::ScanAnchor;
+  struct Scan
   {
-    sentry_localization::ScanAnchor::Source source{};
-    const auto & gid = info.get_rmw_message_info().publisher_gid.data;
-    std::copy_n(std::begin(gid), std::min(source.size(), std::size(gid)), source.begin());
-    const auto navigation = anchor_.apply(msg, source, navigation_frame_, age);
-    if (!navigation) {
-      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 15000,
-        "Withholding %s (%.2f s old): it needs to be under %.1f s old, with %s at its stamp to "
-        "continue from", sub_->get_topic_name(), age, sentry_localization::ScanAnchor::kMaxFirstAge,
-        anchor_sub_->get_topic_name());
-      return;
-    }
-    if (source != logged_source_) {
-      logged_source_ = source;
+    nav_msgs::msg::Odometry odom;
+    rclcpp::Time stamp;  // the scan's own, without stamp_offset_s
+    ScanAnchor::Source source;
+  };
+
+  void anchored_callback(const Scan & scan)
+  {
+    waiting_.reset();
+    if (publish_anchored(scan)) {return;}
+    // A scan often arrives before the navigation output that covers it. In step with the filter
+    // every scan does, so dropping it here would withhold them all.
+    waiting_ = scan;
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 15000,
+      "Withholding %s (%.2f s old): it needs to be under %.1f s old, with %s at its stamp to "
+      "continue from", sub_->get_topic_name(), (now() - scan.stamp).seconds(),
+      ScanAnchor::kMaxFirstAge, anchor_sub_->get_topic_name());
+  }
+
+  void retry()
+  {
+    if (publish_anchored(*waiting_)) {waiting_.reset();}
+  }
+
+  bool publish_anchored(const Scan & scan)
+  {
+    const auto navigation = anchor_.apply(
+      scan.odom, scan.source, navigation_frame_, (now() - scan.stamp).seconds());
+    if (!navigation) {return false;}
+    if (scan.source != logged_source_) {
+      logged_source_ = scan.source;
       RCLCPP_INFO(get_logger(), "Continuing navigation with %s offset by (%.3f, %.3f)",
         sub_->get_topic_name(), anchor_.x(), anchor_.y());
     }
     pub_->publish(*navigation);
+    return true;
   }
 
   sentry_localization::NavigationOffset offset_;
-  sentry_localization::ScanAnchor anchor_;
-  sentry_localization::ScanAnchor::Source logged_source_{};
+  ScanAnchor anchor_;
+  ScanAnchor::Source logged_source_{};
+  std::optional<Scan> waiting_;
   std::string navigation_frame_;
   rclcpp::Subscription<dji_serial_bridge::msg::RefSysStatus>::SharedPtr team_sub_;
   rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_;
