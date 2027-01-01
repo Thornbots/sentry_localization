@@ -19,17 +19,17 @@
   <test_depend>python3-pytest</test_depend>
   <test_depend>rclpy</test_depend>
   <test_depend>ros2launch</test_depend>
-  <test_depend>tf2_msgs</test_depend>
+  <depend>tf2_msgs</depend>
   <test_depend>python3-numpy</test_depend>
   <test_depend>python3-scipy</test_depend>
   <test_depend>python3-pil</test_depend>
   <test_depend>python3-yaml</test_depend>
-  <exec_depend>rcl_interfaces</exec_depend>
-  <exec_depend>rclpy</exec_depend>
+  <depend>rcl_interfaces</depend>
   <exec_depend>ament_index_python</exec_depend>
   <depend>std_msgs</depend>
+  <depend>rosgraph_msgs</depend>
   <depend>dji_serial_bridge</depend>
-  <exec_depend>robot_localization</exec_depend>
+  <depend>robot_localization</depend>
   <exec_depend>rf2o_laser_odometry</exec_depend>
   <depend>nav2_amcl</depend>
   <depend>nav2_map_server</depend>
@@ -37,11 +37,7 @@
   <depend>rclcpp_components</depend>
   <depend>boost</depend>
   <depend>tbb</depend>
-  <depend>ament_index_cpp</depend>
   <depend>diagnostic_msgs</depend>
-  <depend>rosbag2_cpp</depend>
-  <depend>rosbag2_storage</depend>
-  <exec_depend>rosbag2_storage_default_plugins</exec_depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>std_srvs</depend>
