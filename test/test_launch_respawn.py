@@ -44,6 +44,8 @@ class Stack:
             executable.write_text(
                 '#!/bin/bash\n[[ "$*" =~ __node:=([a-z0-9_]+) ]]\n'
                 f'printf "%s\\n" "$@" > {self.starts_dir}/${{BASH_REMATCH[1]}}.arguments\n'
+                f'echo "$FASTRTPS_DEFAULT_PROFILES_FILE $ROS_AUTOMATIC_DISCOVERY_RANGE" '
+                f'> {self.starts_dir}/${{BASH_REMATCH[1]}}.transport\n'
                 f'echo $$ >> {self.starts_dir}/${{BASH_REMATCH[1]}}\nexec sleep 300\n')
             executable.chmod(0o755)
             package = name.split('/')[0]
@@ -121,6 +123,16 @@ def test_killed_nodes_restart_without_ending_the_launch(start):
     stack.process.send_signal(signal.SIGINT)
     stack.process.wait(timeout=15)
     assert {len(stack.starts(name)) for name in RESPAWNED} == {2}
+
+
+@pytest.mark.parametrize('remote_dds, profile', [
+    ('false', 'fastdds_no_shm_local.xml'), ('true', 'fastdds_no_shm.xml')])
+def test_respawned_nodes_avoid_shared_memory(start, remote_dds, profile):
+    stack = start(f'remote_dds:={remote_dds}')
+    stack.wait(RESPAWNED, 1)
+    for name in RESPAWNED:
+        path, discovery = (stack.starts_dir / f'{name}.transport').read_text().split()
+        assert (Path(path).name, discovery) == (profile, 'SYSTEM_DEFAULT')
 
 
 @pytest.mark.parametrize('use_sim_time', ['false', 'true'])

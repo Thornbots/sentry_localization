@@ -120,7 +120,10 @@ Tried in sim and no better, so don't retry without new evidence: AMCL `sigma_hit
 - rf2o `odom_prior_topic: /odom`: otherwise moves from rest come up short.
 - Backends share a process with their lifecycle manager: split, `configure` races DDS discovery. Without
   the manager slam_toolbox never publishes `map->nav_odom`.
-- `fastdds_no_shm*.xml`: stale `/dev/shm/fastrtps_*` can hang a node at startup, deaf to SIGINT.
+- `fastdds_no_shm*.xml`: stale `/dev/shm/fastrtps_*` can hang a node at startup, deaf to SIGINT. Over shared
+  memory a respawned node can also stay deaf for good: running nodes keep writing to the deleted port file of
+  the process it replaced. Every node that respawns uses them. Keep `maxInitialPeersRange` at 120, as in `thornbots_pkg`'s
+  `fastdds_local.xml`, or pinned nodes with high participant ids miss each other.
 - `ekf_deterministic_order` needs the [fork](../robot_localization/README.md#thornbots-fork); apt ignores it.
 
 ### config/rf2o.yaml

@@ -193,6 +193,7 @@ def generate_launch_description():
             remappings=[('/odom', LaunchConfiguration('scan_navigation_odom_topic')),
                         ('/localization/odom', '/localization/scan_odom'),
                         ('/localization/anchor_odom', '/localization/odom')],
+            additional_env=no_shm_env,
             **respawn,
         )
 
@@ -262,6 +263,7 @@ def generate_launch_description():
                 },
                 *override_files,
             ],
+            additional_env=no_shm_env,
             **respawn,
         )
         if context.launch_configurations.get('use_sim_time', '').lower() != 'true':
@@ -293,6 +295,7 @@ def generate_launch_description():
                 ["float('", LaunchConfiguration('rf2o_extrinsic_lookahead_s'), "' or 0.0)"]),
                 value_type=float),
         }],
+        additional_env=no_shm_env,
         **respawn,
     )
 
@@ -313,6 +316,7 @@ def generate_launch_description():
                 "'/localization/map_correction' if '", localization_mode, "' == 'amcl' and '",
                 use_sim_time, "'.lower() != 'true' else ''"]),
         }],
+        additional_env=no_shm_env,
         **respawn,
     )
 
@@ -340,6 +344,7 @@ def generate_launch_description():
                    '--backend', 'amcl'],
         output='screen',
         condition=IfCondition(amcl_selected),
+        additional_env=no_shm_env,
         **{**respawn, 'respawn': PythonExpression([
             "'", use_sim_time, "'.lower() != 'true' and ", ekf_selected])},
         parameters=[amcl_params_file, {
