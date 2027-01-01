@@ -12,27 +12,13 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
+//! Cores of this package's Rust nodes.
 
-#pragma once
-
-#include <cstdint>
-#include <string>
-#include <vector>
-
-namespace sentry_localization
-{
-
-constexpr double FREE_THRESH = 0.196;  // nav2 Jazzy map_saver defaults
-constexpr double OCCUPIED_THRESH = 0.65;
-
-// Top image row is the highest y.
-std::string to_pgm(const std::vector<int8_t> & data, uint32_t width, uint32_t height);
-
-std::string to_yaml(
-  const std::string & image, double resolution, double x, double y, double qz, double qw);
-
-void write_atomic(const std::string & path, const std::string & content);
-
-void sync_path(const std::string & path);
-
-}
+pub mod format;
+pub mod map_image;
+pub mod map_pose;
+pub mod navigation;
+pub mod scan_anchor;
+pub mod scan_timing;
+pub mod seeded_ekf;
+pub mod snapshot;

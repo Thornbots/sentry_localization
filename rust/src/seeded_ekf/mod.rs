@@ -12,25 +12,30 @@
 //
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
-#ifndef SENTRY_LOCALIZATION__EKF_INPUT_HPP_
-#define SENTRY_LOCALIZATION__EKF_INPUT_HPP_
+//! What seeded_ekf decides, apart from its ROS nodes: when a process may start, and from where.
 
-#include <string>
-#include "nav_msgs/msg/odometry.hpp"
+pub mod arguments;
+pub mod command;
+pub mod seed;
+pub mod supervise;
 
-namespace sentry_localization
-{
-inline nav_msgs::msg::Odometry ekf_input(
-  const nav_msgs::msg::Odometry & raw, const std::string & navigation_frame)
-{
-  nav_msgs::msg::Odometry out;
-  out.header = raw.header;
-  out.header.frame_id = navigation_frame;
-  out.child_frame_id = raw.child_frame_id;
-  out.pose.pose.orientation.w = 1.0;
-  out.pose.covariance[35] = raw.pose.covariance[35];
-  out.twist = raw.twist;
-  return out;
+#[cfg(test)]
+pub(crate) mod testing {
+    use crate::navigation::TeamStarts;
+
+    pub const STARTS: TeamStarts = TeamStarts {
+        red: [-2.7, 0.6],
+        blue: [4.1, -1.2],
+    };
+
+    pub const START_ARGUMENTS: [&str; 8] = [
+        "--red-start-x",
+        "-2.7",
+        "--red-start-y",
+        "0.6",
+        "--blue-start-x",
+        "4.1",
+        "--blue-start-y",
+        "-1.2",
+    ];
 }
-}
-#endif

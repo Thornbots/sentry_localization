@@ -23,6 +23,8 @@ colcon test --packages-select sentry_localization
 ros2 launch sim localization_tests.launch.py    # drift and shove suite
 ```
 
+Nodes are Rust, in `rust/`, except `localization_backend`, which subclasses Nav2 and slam_toolbox in C++.
+
 Run the [sim suite](../sim/README.md#suites) after changing a backend, the EKF or tuning.
 Build with `--symlink-install` (it reads installed YAML); check `uptime` first.
 

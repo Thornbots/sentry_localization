@@ -1,0 +1,23 @@
+[package]
+name = "sentry_nodes"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+futures = "0.3"
+libc = "0.2"
+nix = { version = "0.32", features = ["signal"] }
+rclrs = "=0.8.0"
+ros-env = "=0.3.0"
+rosbag_tools = { path = "../../ros2_dji_serial_bridge/rust/rosbag_tools" }
+rosidl_runtime_rs = "0.7"
+rustix = { version = "1", features = ["fs", "process"] }
+signal-hook = "0.3"
+thornbots_ros = { path = "../../ros2_dji_serial_bridge/rust/thornbots_ros" }
+
+[profile.release]
+debug = 1

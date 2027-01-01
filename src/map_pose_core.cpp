@@ -67,38 +67,4 @@ PoseCov resume_pose(const PoseCov & map_nav, const Pose2D & nav_root, double age
   return out;
 }
 
-bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
-  double backend_t, double pose_t, double max_age_s)
-{
-  const double a = cov[0][0], b = cov[0][1], d = cov[1][1];
-  return std::isfinite(backend_t) && std::isfinite(pose_t) &&
-    pose_t >= backend_t && pose_t - backend_t <= max_age_s &&
-    std::isfinite(a) && std::isfinite(b) && std::isfinite(d) &&
-    std::isfinite(cov[1][0]) && std::abs(b - cov[1][0]) < 1e-9 &&
-    // AMCL's zero-spread prior rounds to about -1e-12 m^2.
-    .5 * (a + d - std::hypot(a - d, 2*b)) >= -1e-9 &&
-    std::isfinite(yaw_var) && yaw_var >= -1e-9;
-}
-
-Cov6 rotate_pose_cov(const Cov6 & cov, double yaw)
-{
-  const double c = std::cos(yaw), s = std::sin(yaw);
-  Cov6 out = cov;
-  for (const int a : {0, 3}) {
-    for (int col = 0; col < 6; ++col) {
-      const double u = out[6 * a + col], v = out[6 * (a + 1) + col];
-      out[6 * a + col] = c * u - s * v;
-      out[6 * (a + 1) + col] = s * u + c * v;
-    }
-  }
-  for (const int a : {0, 3}) {
-    for (int row = 0; row < 6; ++row) {
-      const double u = out[6 * row + a], v = out[6 * row + a + 1];
-      out[6 * row + a] = c * u - s * v;
-      out[6 * row + a + 1] = s * u + c * v;
-    }
-  }
-  return out;
-}
-
 }

@@ -1,0 +1,29 @@
+usage: seeded_ekf [-h] --seed-use-sim-time {true,false} [--require-team]
+                  [--team {red,blue}] [--backend {amcl,slam}]
+                  [--known-team {none,red,blue}]
+                  [--run-directory RUN_DIRECTORY] --red-start-x RED_START_X
+                  --red-start-y RED_START_Y --blue-start-x BLUE_START_X
+                  --blue-start-y BLUE_START_Y
+
+Gate navigation and localization processes on referee team assignment.
+
+options:
+  -h, --help            show this help message and exit
+  --seed-use-sim-time {true,false}
+  --require-team
+  --team {red,blue}
+  --backend {amcl,slam}
+  --known-team {none,red,blue}
+                        Simulation epoch zero: the team and its start are
+                        known, so start now from that start instead of waiting
+                        for referee and /odom data, whose arrival would set
+                        the process start time. EKF only.
+  --run-directory RUN_DIRECTORY
+                        Robot only: directory launch makes for this run.
+                        Records that the EKF or AMCL has published, so a
+                        respawned one never starts from raw /odom or the team
+                        start again.
+  --red-start-x RED_START_X
+  --red-start-y RED_START_Y
+  --blue-start-x BLUE_START_X
+  --blue-start-y BLUE_START_Y

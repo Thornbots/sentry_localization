@@ -20,10 +20,7 @@
 #include "sentry_localization/map_pose_core.hpp"
 
 using sentry_localization::compose;
-using sentry_localization::Cov2;
-using sentry_localization::Cov6;
 using sentry_localization::Pose2D;
-using sentry_localization::rotate_pose_cov;
 
 namespace
 {
@@ -80,89 +77,6 @@ TEST(MapPoseCore, ResumePoseAppliesTheLastCorrectionToNavigationNow)
 TEST(MapPoseCore, YawWraps)
 {
   expect_approx(compose({0.0, 0.0, 3.0}, {0.0, 0.0, 3.0}).yaw, 6.0 - 2 * M_PI);
-}
-
-namespace
-{
-Cov6 x_yaw_fixture()
-{
-  Cov6 c{};
-  c[0] = 4.0; c[5] = c[30] = 1.5; c[7] = 1.0; c[35] = 1.0;
-  return c;
-}
-
-void expect_symmetric_psd(const Cov6 & c)
-{
-  for (int i = 0; i < 6; ++i) {
-    for (int j = 0; j < 6; ++j) {EXPECT_NEAR(c[6 * i + j], c[6 * j + i], 1e-12);}
-  }
-  Cov6 a = c;
-  for (int k = 0; k < 6; ++k) {
-    const double pivot = a[7 * k];
-    ASSERT_GE(pivot, -1e-9);
-    for (int i = k + 1; i < 6; ++i) {
-      if (pivot <= 1e-9) {
-        EXPECT_NEAR(a[6 * i + k], 0.0, 1e-9);
-        continue;
-      }
-      for (int j = k + 1; j < 6; ++j) {a[6 * i + j] -= a[6 * i + k] * a[6 * k + j] / pivot;}
-    }
-  }
-}
-
-void expect_cov(const Cov6 & actual, const Cov6 & expected)
-{
-  for (int i = 0; i < 36; ++i) {EXPECT_NEAR(actual[i], expected[i], 1e-12) << i;}
-}
-}
-
-TEST(MapPoseCore, CovRotationQuarterTurnMovesAxesAndYawCorrelation)
-{
-  const Cov6 r = rotate_pose_cov(x_yaw_fixture(), M_PI / 2);
-  Cov6 expected{};
-  expected[0] = 1.0; expected[7] = 4.0; expected[11] = expected[31] = 1.5; expected[35] = 1.0;
-  expect_cov(r, expected);
-  expect_symmetric_psd(r);
-}
-
-TEST(MapPoseCore, CovRotationInverseAndIdentity)
-{
-  const Cov6 cov = x_yaw_fixture();
-  expect_cov(rotate_pose_cov(cov, 0.0), cov);
-  const Cov6 back = rotate_pose_cov(cov, -M_PI / 2);
-  Cov6 expected{};
-  expected[0] = 1.0; expected[7] = 4.0; expected[11] = expected[31] = -1.5; expected[35] = 1.0;
-  expect_cov(back, expected);
-  expect_symmetric_psd(back);
-  expect_cov(rotate_pose_cov(rotate_pose_cov(cov, 0.7), -0.7), cov);
-}
-
-TEST(MapPoseCore, CovRotationKeepsAFullMatrixSymmetricAndPsd)
-{
-  Cov6 cov{};
-  for (int i = 0; i < 6; ++i) {
-    for (int j = 0; j < 6; ++j) {
-      for (int k = 0; k < 6; ++k) {
-        cov[6 * i + j] += std::sin(1.0 + i + 7 * k) * std::sin(1.0 + j + 7 * k);
-      }
-    }
-  }
-  expect_symmetric_psd(rotate_pose_cov(cov, 0.7));
-  expect_cov(rotate_pose_cov(rotate_pose_cov(cov, 0.7), -0.7), cov);
-}
-
-TEST(MapPoseCore, BackendCovarianceMustBeCurrentFiniteAndPositiveSemidefinite)
-{
-  using sentry_localization::usable_backend_covariance;
-  const Cov2 cov{{{.04, .01}, {.01, .09}}};
-  EXPECT_TRUE(usable_backend_covariance(cov, .01, 1, 1.5, 1));
-  EXPECT_TRUE(usable_backend_covariance(Cov2{{{-1e-12, 0}, {0, 0}}}, 0, 1, 1.5, 1));
-  EXPECT_FALSE(usable_backend_covariance(Cov2{{{-.001, 0}, {0, 0}}}, 0, 1, 1.5, 1));
-  EXPECT_FALSE(usable_backend_covariance(cov, .01, 1, 2.01, 1));
-  EXPECT_FALSE(usable_backend_covariance(cov, .01, 2, 1.5, 1));
-  EXPECT_FALSE(usable_backend_covariance(cov, NAN, 1, 1.5, 1));
-  EXPECT_FALSE(usable_backend_covariance(Cov2{{{.01, .1}, {.1, .01}}}, .01, 1, 1.5, 1));
-  EXPECT_FALSE(usable_backend_covariance(Cov2{{{NAN, 0}, {0, .04}}}, .01, 1, 1.5, 1));
 }
 
 TEST(MapPoseCore, CorrectionPairsPosesAtTheSameCaptureStamp)

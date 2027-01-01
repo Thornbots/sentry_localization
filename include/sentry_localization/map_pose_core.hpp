@@ -27,8 +27,6 @@ struct Pose2D
   double yaw;
 };
 
-using Cov2 = std::array<std::array<double, 2>, 2>;
-
 Pose2D compose(const Pose2D & map_odom, const Pose2D & odom_root);
 
 Pose2D map_correction(const Pose2D & map_root, const Pose2D & nav_root);
@@ -45,13 +43,5 @@ PoseCov root_from_tracked(const PoseCov & map_tracked, const Pose2D & root_track
 PoseCov resume_pose(const PoseCov & map_nav, const Pose2D & nav_root, double age_s);
 constexpr double kResumeMaxAge = 10.0;    // s
 constexpr double kResumeDriftRate = 0.05;  // m std-dev per second
-
-bool usable_backend_covariance(const Cov2 & cov, double yaw_var,
-  double backend_t, double pose_t, double max_age_s);
-
-// Row-major x, y, z, roll, pitch, yaw.
-using Cov6 = std::array<double, 36>;
-
-Cov6 rotate_pose_cov(const Cov6 & cov, double yaw);
 
 }

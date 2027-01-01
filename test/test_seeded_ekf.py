@@ -13,283 +13,316 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import importlib.machinery
 import importlib.util
 import json
+import math
+import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
+import time
 from types import SimpleNamespace as NS
 
+from ament_index_python.packages import get_package_prefix
+from dji_serial_bridge.msg import RefSysStatus
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import Odometry
 import pytest
-
-
-loader = importlib.machinery.SourceFileLoader(
-    'seeded_ekf', str(Path(__file__).parents[1] / 'scripts/seeded_ekf'))
-spec = importlib.util.spec_from_loader(loader.name, loader)
-gate = importlib.util.module_from_spec(spec)
-loader.exec_module(gate)
-
+import rclpy
+from rclpy.qos import DurabilityPolicy, qos_profile_sensor_data, QoSProfile
 
 STARTS = ((-2.7, 0.6), (4.1, -1.2))
 START_ARGS = ['--red-start-x', '-2.7', '--red-start-y', '0.6',
               '--blue-start-x', '4.1', '--blue-start-y', '-1.2']
+ZEROS = [0.0] * 13
+LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+WAIT = 'exec sleep 60'
+LOOP = 'while :; do sleep 0.02; done'
 
 
-@pytest.fixture(autouse=True)
-def fake_ament(monkeypatch):
-    monkeypatch.setitem(sys.modules, 'ament_index_python', NS())
-    monkeypatch.setitem(sys.modules, 'ament_index_python.packages', NS(
-        get_package_prefix=lambda name: '/overlay/' + name))
+class Gate:
+    """seeded_ekf with a shell script in place of each process it starts."""
 
+    def __init__(self, root):
+        self.root = root
+        self.executable = Path(get_package_prefix('sentry_localization')) / (
+            'lib/sentry_localization/seeded_ekf')
+        self.processes = []
+        self.node = None
+        for package, name in (('robot_localization', 'ekf_node'),
+                              ('sentry_localization', 'localization_backend')):
+            marker = root / 'share/ament_index/resource_index/packages' / package
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.touch()
+            child = root / 'lib' / package / name
+            child.parent.mkdir(parents=True)
+            child.write_text(
+                f'#!/bin/bash\nprintf "%s\\n" "$0" "$@" > {root}/arguments.new\n'
+                f'echo $$ > {root}/pid\nmv {root}/arguments.new {root}/arguments\n'
+                'eval "$CHILD"\n')
+            child.chmod(0o755)
 
-def odom(seconds=10, nanos=0, x=-4.067, y=0.002):
-    return NS(header=NS(stamp=NS(sec=seconds, nanosec=nanos)),
-              pose=NS(pose=NS(position=NS(x=x, y=y))))
+    def start(self, *arguments, child=WAIT, sim='false'):
+        (self.root / 'arguments').unlink(missing_ok=True)
+        environment = {
+            **os.environ, 'CHILD': child,
+            'AMENT_PREFIX_PATH': f"{self.root}:{os.environ['AMENT_PREFIX_PATH']}"}
+        self.processes.append(subprocess.Popen(
+            [str(self.executable), *START_ARGS, '--seed-use-sim-time', sim, *arguments],
+            env=environment, stderr=subprocess.PIPE, text=True))
+        return self.processes[-1]
 
+    def finish(self, process, timeout=10):
+        _, error = process.communicate(timeout=timeout)
+        return process.returncode, error
 
-@pytest.mark.parametrize('message,now', [
-    (odom(seconds=0), 0),
-    (odom(), 10_500_000_001),
-    (odom(seconds=11), 10_000_000_000),
-    (odom(x=float('nan')), 10_000_000_000),
-    (odom(y=float('inf')), 10_000_000_000),
-])
-def test_reject_unusable_seed(message, now):
-    assert gate.initial_state(message, now) is None
+    def command(self):
+        path = self.root / 'arguments'
+        return path.read_text().splitlines() if path.exists() else None
 
-
-def test_seed_retains_actual_raw_xy_and_heading_fixed_state():
-    assert gate.initial_state(odom(), 10_500_000_000) == [-4.067, 0.002] + [0.0] * 13
-
-
-def fake_ros(monkeypatch, messages):
-    node = NS(destroyed=False, destroyed_subscriptions=[], callbacks={},
-              now_ns=10_000_000_000, errors=[])
-    node.get_clock = lambda: NS(now=lambda: NS(nanoseconds=node.now_ns))
-    node.get_logger = lambda: NS(info=lambda text: None, error=node.errors.append)
-
-    def subscribe(message_type, topic, callback, qos):
-        node.callbacks[topic] = callback
-        return topic
-
-    node.create_subscription = subscribe
-    node.destroy_subscription = node.destroyed_subscriptions.append
-    node.destroy_node = lambda: setattr(node, 'destroyed', True)
-
-    def create_node(name, parameter_overrides):
-        node.sim_time = parameter_overrides[0].value
-        return node
-
-    def spin_once(node, timeout_sec):
-        assert 0 < timeout_sec <= 0.1
-        if messages:
-            event = messages.pop(0)
-            if isinstance(event, tuple):
-                topic, message, node.now_ns = event
+    def wait(self, predicate, publish=lambda: None, timeout=10):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            assert time.monotonic() < deadline, 'test deadline exceeded'
+            publish()
+            if self.node is not None:
+                rclpy.spin_once(self.node, timeout_sec=0.02)
             else:
-                topic, message = '/odom', event
-            node.callbacks[topic](message)
+                time.sleep(0.02)
 
-    monkeypatch.setitem(sys.modules, 'rclpy', NS(
-        init=lambda args: None, create_node=create_node, ok=lambda: True,
-        spin_once=spin_once, try_shutdown=lambda: None))
-    monkeypatch.setitem(sys.modules, 'rclpy.parameter', NS(
-        Parameter=lambda name, value: NS(value=value)))
-    monkeypatch.setitem(sys.modules, 'rclpy.qos', NS(qos_profile_sensor_data=object()))
-    monkeypatch.setitem(sys.modules, 'nav_msgs', NS())
-    monkeypatch.setitem(sys.modules, 'nav_msgs.msg', NS(Odometry=object()))
-    monkeypatch.setitem(sys.modules, 'dji_serial_bridge', NS())
-    monkeypatch.setitem(sys.modules, 'dji_serial_bridge.msg', NS(RefSysStatus=object()))
-    return node
+    def open_ros(self):
+        rclpy.init()
+        self.node = rclpy.create_node('seeded_ekf_test')
+        self.referee = self.node.create_publisher(
+            RefSysStatus, '/dji_serial_bridge/ref_sys', qos_profile_sensor_data)
+        self.raw = self.node.create_publisher(Odometry, '/odom', 10)
+
+    def send(self, robot_id, blue, x, y):
+        self.referee.publish(RefSysStatus(robot_id=robot_id, is_on_blue_team=blue))
+        odom = Odometry()
+        odom.header.stamp = self.node.get_clock().now().to_msg()
+        odom.pose.pose.position.x, odom.pose.pose.position.y = x, y
+        self.raw.publish(odom)
+
+    def close(self):
+        for process in self.processes:
+            if process.poll() is None:
+                process.kill()
+                if self.command() and alive(pid := int((self.root / 'pid').read_text())):
+                    os.kill(pid, signal.SIGKILL)
+            process.communicate()
+        if self.node is not None:
+            self.node.destroy_node()
+            rclpy.shutdown()
 
 
-def test_wait_skips_bad_messages_then_seeds_and_cleans_up(monkeypatch):
-    messages = [odom(seconds=0), odom(seconds=1), odom(x=float('nan')), odom()]
-    node = fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 100.0)
-    assert gate.wait_for_seed(True, starts=STARTS)[:2] == [-4.067, 0.002]
-    assert messages == []
-    assert node.sim_time is True
-    assert node.destroyed and node.destroyed_subscriptions == ['/odom']
+@pytest.fixture
+def gate(tmp_path):
+    previous = os.environ.get('ROS_DOMAIN_ID')
+    os.environ['ROS_DOMAIN_ID'] = str(100 + os.getpid() % 100)
+    gate = Gate(tmp_path)
+    yield gate
+    gate.close()
+    if previous is None:
+        os.environ.pop('ROS_DOMAIN_ID', None)
+    else:
+        os.environ['ROS_DOMAIN_ID'] = previous
+
+
+def alive(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+    except OSError:
+        return False
 
 
 @pytest.mark.parametrize('blue', [False, True])
-def test_team_gate_adds_start_to_raw_displacement_after_assignment(monkeypatch, blue):
-    start, start_y = STARTS[blue]
-    messages = [
-        odom(x=0),
-        ('/dji_serial_bridge/ref_sys', NS(robot_id=0, is_on_blue_team=not blue), 10_000_000_000),
-        odom(x=0),
-        ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=blue), 10_100_000_000),
-        ('/odom', odom(x=0), 10_100_000_000),
-        ('/odom', odom(nanos=200_000_000, x=start), 10_200_000_000),
-        ('/odom', odom(nanos=200_000_000, x=0, y=0.301), 10_200_000_000),
-        ('/odom', odom(nanos=200_000_000, x=0.2, y=-0.1), 10_200_000_000),
-    ]
-    node = fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    assert gate.wait_for_seed(False, starts=STARTS, require_team=True) == [start + 0.2, start_y - 0.1] + [0.0] * 13
-    assert messages == []
-    assert node.destroyed_subscriptions == ['/dji_serial_bridge/ref_sys', '/odom']
-    assert node.destroyed
+def test_known_team_starts_ekf_at_once_with_its_launch_configuration(gate, blue):
+    forwarded = ['--ros-args', '--params-file', '/tmp/ekf.yaml', '-r', '__node:=ekf_filter_node']
+    process = gate.start('--known-team', 'blue' if blue else 'red', *forwarded, child='', sim='true')
+    assert gate.finish(process) == (0, '')
+    assert gate.command() == [
+        str(gate.root / 'lib/robot_localization/ekf_node'), *forwarded,
+        '-p', 'initial_state:=' + json.dumps([*STARTS[blue], *ZEROS])]
+
+
+@pytest.mark.parametrize('arguments', [
+    ['--known-team', 'blue', '--backend', 'amcl'], ['--team', 'green'], ['--known-team'],
+    ['--known-team', 'red', '--red-start-x', 'nan']])
+def test_bad_command_lines_start_nothing(gate, arguments):
+    code, error = gate.finish(gate.start(*arguments))
+    assert code == 2
+    assert error.startswith('usage: seeded_ekf ') and 'seeded_ekf: error: ' in error
+    assert gate.command() is None
+
+
+@pytest.mark.parametrize('child, expected', [
+    ('exit 9', 9), ('kill -TERM $$', -signal.SIGTERM), ('kill -ABRT $$', -signal.SIGABRT),
+    ('kill -SEGV $$', -signal.SIGSEGV), ('kill -KILL $$', 1)])
+def test_ends_as_its_child_does(gate, child, expected):
+    code, _ = gate.finish(gate.start('--known-team', 'red', child=f'ulimit -c 0; {child}'))
+    assert code == expected
+
+
+@pytest.mark.parametrize('signum', [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize('trap, expected', [
+    ('exit 0', 0), ('exit 3', 3), ('kill -ABRT $$', 0), (None, 'signal')])
+def test_passes_a_stop_to_the_child_and_absorbs_its_abort(gate, signum, trap, expected):
+    name = signal.Signals(signum).name[3:]
+    child = WAIT if trap is None else f"trap '{trap}' {name}; touch {gate.root}/ready; {LOOP}"
+    process = gate.start('--known-team', 'red', child=child)
+    gate.wait(lambda: gate.command() if trap is None else (gate.root / 'ready').exists())
+    time.sleep(0.1)
+    process.send_signal(signum)
+    code, error = gate.finish(process)
+    assert code == (-signum if expected == 'signal' else expected)
+    assert ('treating the stop as clean' in error) == ('ABRT' in (trap or ''))
+
+
+def test_the_child_does_not_outlive_a_killed_gate(gate):
+    child = f"trap 'touch {gate.root}/interrupted; exit' INT; touch {gate.root}/ready; {LOOP}"
+    process = gate.start('--known-team', 'red', child=child)
+    gate.wait((gate.root / 'ready').exists)
+    pid = int((gate.root / 'pid').read_text())
+    process.kill()
+    gate.wait(lambda: not alive(pid))
+    assert (gate.root / 'interrupted').exists()
+
+
+@pytest.mark.parametrize('signum', [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize('arguments', [['--require-team'], ['--backend', 'amcl'], []])
+def test_a_stop_before_the_seed_starts_nothing(gate, arguments, signum):
+    gate.open_ros()
+    process = gate.start(*arguments)
+    gate.wait(lambda: gate.raw.get_subscription_count(), lambda: gate.send(0, True, math.nan, 0.0))
+    end = time.monotonic() + 1.0
+    gate.wait(lambda: time.monotonic() > end, lambda: gate.send(0, True, math.nan, 0.0))
+    process.send_signal(signum)
+    code, error = gate.finish(process)
+    assert code == (0 if signum == signal.SIGINT else 1)
+    if signum == signal.SIGINT:
+        assert 'stopped before the EKF started' in error
+    assert gate.command() is None
+
+
+@pytest.mark.parametrize('blue', [False, True])
+def test_the_ekf_waits_for_the_referee_and_a_position_near_zero(gate, blue):
+    gate.open_ros()
+    process = gate.start('--require-team', '--ros-args')
+    gate.wait(lambda: gate.raw.get_subscription_count(), lambda: gate.send(0, not blue, 0.0, 0.0))
+    for robot_id, x in ((0, 0.0), (7, 2.0)):
+        end = time.monotonic() + 0.5
+        gate.wait(lambda: time.monotonic() > end, lambda: gate.send(robot_id, blue, x, 0.0))
+        assert gate.command() is None
+    gate.wait(gate.command, lambda: gate.send(7, not blue, 0.2, -0.1))
+    assert gate.command()[1:3] == ['--ros-args', '-p']
+    seed = json.loads(gate.command()[-1].removeprefix('initial_state:='))
+    assert seed == [0.2 + STARTS[blue][0], -0.1 + STARTS[blue][1], *ZEROS]
+    process.send_signal(signal.SIGTERM)
+    _, error = gate.finish(process)
+    assert error.count('NAVIGATION UNAVAILABLE: raw /odom is 2.00 m from zero (limit 0.3 m)') == 1
 
 
 @pytest.mark.parametrize('backend', ['amcl', 'slam'])
 @pytest.mark.parametrize('blue', [False, True])
-def test_backend_exec_waits_for_first_valid_team_then_sets_only_team_prior(
-        monkeypatch, backend, blue):
-    messages = [
-        odom(x=0),
-        ('/dji_serial_bridge/ref_sys', NS(robot_id=0, is_on_blue_team=not blue), 10_000_000_000),
-        ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=blue), 10_000_000_000),
-    ]
-    node = fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    executed = []
-
-    def execute(command):
-        assert messages == []
-        assert node.destroyed
-        executed.append((command[0], command))
-        return 0
-
-    monkeypatch.setattr(gate, 'run_supervised', execute)
-    forwarded = ['--ros-args', '--params-file', '/tmp/backend.yaml']
-    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--backend', backend, *forwarded]) == 0
-    path, command = executed[0]
-    assert path == '/overlay/sentry_localization/lib/sentry_localization/localization_backend'
-    assert command[1:5] == [backend, *forwarded]
-    start, start_y = STARTS[blue]
-    if backend == 'amcl':
-        assert command[5:] == ['-p', 'set_initial_pose:=true', '-p', f'initial_pose.x:={start}',
-                               '-p', f'initial_pose.y:={start_y}', '-p', 'initial_pose.yaw:=0.0']
-    else:
-        assert command[5:] == ['-p', 'map_start_pose:=' + json.dumps([start, start_y, 0.0])]
+def test_a_map_backend_waits_only_for_the_referee(gate, backend, blue):
+    gate.open_ros()
+    gate.start('--backend', backend, '--ros-args')
+    x, y = STARTS[blue]
+    gate.wait(gate.command, lambda: gate.send(7, blue, 5.0, 0.0))
+    prior = (['-p', 'set_initial_pose:=true', '-p', f'initial_pose.x:={x}',
+              '-p', f'initial_pose.y:={y}', '-p', 'initial_pose.yaw:=0.0'] if backend == 'amcl'
+             else ['-p', 'map_start_pose:=' + json.dumps([x, y, 0.0])])
+    assert gate.command() == [
+        str(gate.root / 'lib/sentry_localization/localization_backend'), backend,
+        '--ros-args', *prior]
 
 
-@pytest.mark.parametrize('backend', [None, 'amcl', 'slam'])
-def test_no_referee_never_execs_even_after_old_timeout(monkeypatch, backend, capsys):
-    messages = [odom(x=0),
-                ('/dji_serial_bridge/ref_sys', NS(robot_id=0, is_on_blue_team=True), 10_000_000_000)]
-    node = fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(sys.modules['rclpy'], 'ok', lambda: bool(messages))
-    wall_times = iter([0.0, 30.0, 30.0, 60.0, 60.0])
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: next(wall_times))
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    args = ['--seed-use-sim-time', 'false', '--require-team']
-    if backend:
-        args += ['--backend', backend]
-    assert gate.main(START_ARGS + args) == 0
-    assert executed == []
-    assert node.destroyed
-    assert 'stopped before the EKF started' in capsys.readouterr().err
+def test_missing_odometry_gives_up_after_15_s(gate):
+    started = time.monotonic()
+    code, error = gate.finish(gate.start(), timeout=25)
+    assert code == 1
+    assert 15.0 <= time.monotonic() - started < 20.0
+    assert error.endswith(
+        'seeded_ekf: No fresh raw /odom within 15 s; EKF was not started\n')
+    assert gate.command() is None
 
 
-def test_wall_timeout_with_stopped_ros_clock_never_starts_ekf(monkeypatch, capsys):
-    node = fake_ros(monkeypatch, [])
-    wall_times = iter([0.0, 0.0, 15.0])
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: next(wall_times))
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'true']) == 1
-    assert executed == []
-    assert 'EKF was not started' in capsys.readouterr().err
-    assert node.destroyed and node.destroyed_subscriptions == ['/odom']
-    assert 'EKF was not started' in node.errors[0]
+def stop_child(gate, process):
+    os.kill(int((gate.root / 'pid').read_text()), signal.SIGTERM)
+    assert gate.finish(process)[0] == -signal.SIGTERM
 
 
-def displaced_run(monkeypatch, messages, seconds_per_poll=10.0):
-    node = fake_ros(monkeypatch, messages)
-    clock = NS(now=0.0)
+@pytest.mark.parametrize('published', [False, True])
+def test_only_an_ekf_that_published_is_restarted(gate, published):
+    gate.open_ros()
+    output = gate.node.create_publisher(Odometry, '/localization/odom', 10)
+    arguments = ['--team', 'red', '--run-directory', str(gate.root)]
+    marker = gate.root / 'ekf_seeded'
+    process = gate.start(*arguments)
+    gate.wait(gate.command, lambda: gate.send(0, False, 0.0, 0.0))
+    gate.wait(output.get_subscription_count)
+    assert not marker.exists()
+    if published:
+        gate.wait(marker.exists, lambda: output.publish(Odometry()))
+    stop_child(gate, process)
+    assert marker.exists() == published
 
-    def monotonic():
-        return clock.now
-
-    spin = sys.modules['rclpy'].spin_once
-
-    def spin_once(node, timeout_sec):
-        spin(node, timeout_sec)
-        clock.now += seconds_per_poll
-
-    monkeypatch.setattr(gate.time, 'monotonic', monotonic)
-    monkeypatch.setattr(sys.modules['rclpy'], 'spin_once', spin_once)
-    monkeypatch.setattr(sys.modules['rclpy'], 'ok', lambda: bool(messages))
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append(command) or 0)
-    code = gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team'])
-    return node, code, executed
-
-
-ASSIGNED = ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=False), 10_000_000_000)
-
-
-def later_odom(step, x):
-    nanos = 100_000_000 * step
-    return ('/odom', odom(nanos=nanos, x=x), 10_000_000_000 + nanos)
+    process = gate.start(*arguments)
+    if not published:
+        time.sleep(0.5)
+        assert gate.command() is None
+        return
+    gate.wait(gate.command)  # without raw odometry
+    assert gate.command()[2:] == [
+        '-p', 'initial_state:=' + json.dumps([0.0] * 15), '-p', 'disabled_at_startup:=true']
+    stop_child(gate, process)
 
 
-def test_restart_two_metres_from_zero_keeps_the_launch_up_without_navigation(monkeypatch):
-    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 8)],
-                *[odom(seconds=1)] * 5]
-    node, code, executed = displaced_run(monkeypatch, messages)
-    assert messages == []
-    assert code == 0
-    assert executed == []
-    assert 1 < len(node.errors) < 7
-    assert all('NAVIGATION UNAVAILABLE' in text and '2.00 m' in text for text in node.errors)
+@pytest.mark.parametrize('correction', [False, True])
+def test_a_restarted_amcl_resumes_from_the_last_correction(gate, correction):
+    gate.open_ros()
+    pose = gate.node.create_publisher(PoseWithCovarianceStamped, '/amcl_pose', LATCHED)
+    pose.publish(PoseWithCovarianceStamped())
+    arguments = ['--backend', 'amcl', '--run-directory', str(gate.root)]
+    process = gate.start(*arguments)
+    gate.wait((gate.root / 'amcl_seeded').exists, lambda: gate.send(7, False, 0.0, 0.0))
+    stop_child(gate, process)
+
+    message = PoseWithCovarianceStamped()
+    message.header.stamp.sec, message.header.stamp.nanosec = 12, 345
+    message.pose.pose.position.x, message.pose.pose.position.y = 1e-5, -2.0
+    message.pose.pose.orientation.w = 1.0
+    message.pose.covariance[1] = 0.25
+    if not correction:
+        message.pose.covariance[35] = math.nan
+    gate.start(*arguments)
+    # A new participant announces itself at once; an old one can take the gate's whole 3 s.
+    context = rclpy.Context()
+    rclpy.init(context=context)
+    node = rclpy.create_node('last_correction', context=context)
+    node.create_publisher(
+        PoseWithCovarianceStamped, '/localization/map_correction', LATCHED).publish(message)
+    gate.wait(gate.command)
+    node.destroy_node()
+    rclpy.shutdown(context=context)
+    resumed = ['-p', 'resume:=true']
+    if correction:
+        zero = '0.000000000000'
+        resumed += [
+            '-p', f'resume_correction:=[0.000010000000, -2.000000000000, {zero}]',
+            '-p', f"resume_covariance:=[{zero}, 0.250000000000, {', '.join([zero] * 7)}]",
+            '-p', 'resume_stamp_ns:=12000000345']
+    assert gate.command()[1:] == ['amcl', '--ros-args', *resumed]
 
 
-def test_displaced_restart_seeds_after_returning_to_zero(monkeypatch):
-    messages = [ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)], later_odom(6, 0.2)]
-    _, code, executed = displaced_run(monkeypatch, messages)
-    assert code == 0
-    command, = executed
-    seed = json.loads(command[-1].removeprefix('initial_state:='))
-    assert seed == pytest.approx([STARTS[0][0] + 0.2, STARTS[0][1] + 0.002] + [0.0] * 13)
-
-
-def test_late_team_after_driving_never_guesses_the_field_position(monkeypatch):
-    before = [('/odom', odom(x=x), 10_000_000_000) for x in (0.0, 1.0, 2.0)]
-    messages = [*before, ASSIGNED, *[later_odom(i, 2.0) for i in range(1, 6)]]
-    node, code, executed = displaced_run(monkeypatch, messages)
-    assert messages == []
-    assert (code, executed) == (0, [])
-    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
-
-
-def test_explicit_practice_team_adds_start_to_raw_seed(monkeypatch):
-    messages = [odom(x=0.25)]
-    fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    assert gate.wait_for_seed(False, starts=STARTS, explicit_team='blue')[:2] == pytest.approx([4.35, -1.198])
-    assert messages == []
-
-
-def test_exec_preserves_launch_configuration_and_overrides_only_seed(monkeypatch):
-    seed = [-4.067, 0.002] + [0.0] * 13
-    received = []
-
-    def wait(sim, require_team, explicit_team, *, starts, resident):
-        assert starts == STARTS
-        assert resident is False
-        received.append((sim, require_team))
-        return seed
-
-    monkeypatch.setattr(gate, 'wait_for_seed', wait)
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    forwarded = ['--ros-args', '--params-file', '/tmp/ekf.yaml',
-                 '-r', '__node:=ekf_filter_node', '-r',
-                 'odometry/filtered:=/localization/odom']
-    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team', *forwarded]) == 0
-    assert received == [(False, True)]
-    executable, command = executed[0]
-    assert executable == '/overlay/robot_localization/lib/robot_localization/ekf_node'
-    assert command[0] == executable
-    assert command[1:-2] == forwarded
-    assert command[-2] == '-p'
-    assert json.loads(command[-1].removeprefix('initial_state:=')) == seed
+def test_a_restarted_slam_backend_is_refused(gate):
+    (gate.root / 'slam_seeded').touch()
+    process = gate.start('--backend', 'slam', '--run-directory', str(gate.root))
+    code, error = gate.finish(process)
+    assert code == 2 and 'only AMCL can resume' in error
+    assert gate.command() is None
 
 
 def load_launch(monkeypatch, path):
@@ -399,206 +432,6 @@ def test_launch_only_saved_localization_gets_team_map_prior_mapping_keeps_zero(m
     assert 'map_start_pose' not in blank_mapping.kwargs['parameters'][1]
     assert blank_mapping.kwargs['parameters'][1]['zero_origin_mapping'] is True
     assert loaded_mapping.kwargs['parameters'][1]['zero_origin_mapping'] is False
-
-
-def test_room_navigation_without_explicit_team_retains_raw_zero_origin(monkeypatch):
-    messages = [odom(x=0.15, y=-0.1)]
-    fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    assert gate.wait_for_seed(False, starts=STARTS, require_team=False) == [0.15, -0.1] + [0.0] * 13
-
-
-def test_required_referee_ignores_conflicting_explicit_practice_team(monkeypatch):
-    messages = [
-        odom(x=0),
-        ('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=False), 10_000_000_000),
-        ('/odom', odom(nanos=100_000_000, x=0), 10_100_000_000),
-    ]
-    fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    assert gate.wait_for_seed(False, starts=STARTS, require_team=True, explicit_team='blue')[0] == -2.7
-
-
-def test_valid_referee_without_fresh_raw_seed_times_out_without_ekf(monkeypatch, capsys):
-    messages = [('/dji_serial_bridge/ref_sys', NS(robot_id=7, is_on_blue_team=True),
-                 10_000_000_000), odom(seconds=1)]
-    node = fake_ros(monkeypatch, messages)
-    wall_times = iter([0.0, 0.0, 0.0, 0.0, 15.0])
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: next(wall_times))
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team']) == 1
-    assert executed == []
-    assert node.destroyed
-    assert 'within 15 s' in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('blue', [False, True])
-def test_known_team_starts_ekf_at_once_from_team_start_without_ros(monkeypatch, blue):
-    monkeypatch.setitem(sys.modules, 'rclpy', None)  # a wait would fail to import it
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    args = ['--seed-use-sim-time', 'true', '--known-team', 'blue' if blue else 'red']
-    assert gate.main(START_ARGS + args + ['--ros-args', '-r', '__node:=x']) == 0
-    path, command = executed[0]
-    start, start_y = STARTS[blue]
-    assert path == '/overlay/robot_localization/lib/robot_localization/ekf_node'
-    assert command[-2:] == ['-p', 'initial_state:=' + json.dumps([start, start_y] + [0.0] * 13)]
-
-
-@pytest.mark.parametrize('backend', ['amcl', 'slam'])
-def test_known_team_is_rejected_for_map_backends(monkeypatch, backend):
-    executed = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command: executed.append((command[0], command)) or 0)
-    with pytest.raises(SystemExit):
-        gate.main(START_ARGS + ['--seed-use-sim-time', 'true', '--known-team', 'blue',
-                                '--backend', backend])
-    assert executed == []
-
-
-@pytest.mark.parametrize('code,stop,expected', [(0, False, 0), (9, False, 9), (-6, True, 0)])
-def test_supervision_propagates_exit_and_absorbs_abort_on_stop(monkeypatch, code, stop, expected):
-    import resource
-    import signal
-    import subprocess
-
-    handlers = {}
-    forwarded = []
-    limits = []
-
-    class Child:
-        pid = 123
-
-        def send_signal(self, signum):
-            forwarded.append(signum)
-
-        def wait(self):
-            if stop:
-                handlers[signal.SIGTERM](signal.SIGTERM, None)
-            return code
-
-    monkeypatch.setattr(subprocess, 'Popen', lambda command, preexec_fn: Child())
-    monkeypatch.setattr(signal, 'signal', lambda signum, handler: handlers.update({signum: handler}))
-    monkeypatch.setattr(resource, 'prlimit', lambda *args: limits.append(args), raising=False)
-    assert gate.run_supervised(['backend']) == expected
-    assert forwarded == ([signal.SIGTERM] if stop else [])
-    assert len(limits) == int(stop)
-
-
-def test_supervision_propagates_child_signal(monkeypatch):
-    import signal
-    import subprocess
-
-    child = NS(wait=lambda: -signal.SIGTERM)
-    handlers = []
-    killed = []
-    monkeypatch.setattr(subprocess, 'Popen', lambda command, preexec_fn: child)
-    monkeypatch.setattr(signal, 'signal', lambda *args: handlers.append(args))
-    monkeypatch.setattr(gate.os, 'kill', lambda *args: killed.append(args))
-    assert gate.run_supervised(['backend']) == -signal.SIGTERM
-    assert handlers[-1] == (signal.SIGTERM, signal.SIG_DFL)
-    assert killed == [(gate.os.getpid(), signal.SIGTERM)]
-
-
-def test_restarted_ekf_never_seeds_from_raw_odometry(monkeypatch, tmp_path):
-    messages = [ASSIGNED, later_odom(1, 0.1)]
-    fake_ros(monkeypatch, messages)
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    runs = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
-    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
-                              '--run-directory', str(tmp_path)]
-    assert gate.main(arguments) == 0
-    assert messages == []
-    assert 'disabled_at_startup:=true' not in runs[0][0]
-    (tmp_path / 'ekf_seeded').touch()
-
-    monkeypatch.setitem(sys.modules, 'rclpy', None)  # a raw seed would need to import it
-    assert gate.main(arguments) == 0
-    command, _ = runs[1]
-    assert 'disabled_at_startup:=true' in command
-
-
-def test_robot_gate_outlasts_missing_odometry(monkeypatch, tmp_path):
-    messages = [ASSIGNED, *[odom(seconds=1)] * 6, later_odom(1, 0.1)]
-    node = fake_ros(monkeypatch, messages)
-    clock = iter(range(0, 10_000, 4))
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: float(next(clock)))
-    runs = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda *args: runs.append(args) or 0)
-    assert gate.main(START_ARGS + ['--seed-use-sim-time', 'false', '--require-team',
-                                   '--run-directory', str(tmp_path)]) == 0
-    assert len(runs) == 1
-    assert 'NAVIGATION UNAVAILABLE' in node.errors[0]
-
-
-def test_restarted_amcl_never_starts_from_the_team_start_again(monkeypatch, tmp_path):
-    fake_ros(monkeypatch, [ASSIGNED])
-    monkeypatch.setattr(gate.time, 'monotonic', lambda: 0.0)
-    commands = []
-    monkeypatch.setattr(gate, 'run_supervised', lambda command, *_: commands.append(command) or 0)
-    monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
-    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
-                              '--run-directory', str(tmp_path)]
-    assert gate.main(arguments) == 0
-    (tmp_path / 'amcl_seeded').touch()
-    assert gate.main(arguments) == 0
-    assert f'initial_pose.x:={STARTS[0][0]}' in commands[0]
-    assert commands[1][-2:] == ['-p', 'resume:=true']
-    assert not any('initial_pose' in item for item in commands[1])
-
-
-def supervised_run(monkeypatch, outputs):
-    commands = []
-
-    def supervise(command, while_starting=None):
-        commands.append(command)
-        first = not any(x in command for x in ('disabled_at_startup:=true', 'resume:=true'))
-        if while_starting is not None and first:
-            node = fake_ros(monkeypatch, [(topic, object(), 0) for topic in outputs])
-            queued = node.callbacks
-            monkeypatch.setattr(sys.modules['rclpy'], 'init', lambda args, **kwargs: None)
-            monkeypatch.setitem(sys.modules, 'rclpy.signals', NS(
-                SignalHandlerOptions=NS(NO=0)))
-            monkeypatch.setitem(sys.modules, 'geometry_msgs', NS())
-            monkeypatch.setitem(sys.modules, 'geometry_msgs.msg', NS(
-                PoseWithCovarianceStamped=object()))
-            monkeypatch.setattr(sys.modules['rclpy.qos'], 'DurabilityPolicy',
-                                NS(TRANSIENT_LOCAL=1), raising=False)
-            monkeypatch.setattr(sys.modules['rclpy.qos'], 'QoSProfile',
-                                lambda **kwargs: None, raising=False)
-            polls = iter([None] * len(outputs))
-            while_starting(NS(poll=lambda: next(polls, 1)), [])
-            assert queued and node.destroyed
-        return 1
-
-    monkeypatch.setattr(gate, 'run_supervised', supervise)
-    return commands
-
-
-@pytest.mark.parametrize('published', [False, True])
-def test_only_an_ekf_that_published_is_restarted(monkeypatch, tmp_path, published):
-    seeds = []
-    monkeypatch.setattr(gate, 'wait_for_seed', lambda *a, **k: seeds.append(1) or [0.0] * 15)
-    commands = supervised_run(monkeypatch, ['/localization/odom'] if published else [])
-    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--run-directory', str(tmp_path)]
-    gate.main(arguments)
-    gate.main(arguments)
-    assert ('disabled_at_startup:=true' in commands[1]) == published
-    assert len(seeds) == (1 if published else 2)
-
-
-@pytest.mark.parametrize('published', [False, True])
-def test_only_an_amcl_that_published_is_resumed(monkeypatch, tmp_path, published):
-    monkeypatch.setattr(gate, 'wait_for_seed', lambda *a, **k: [1.0, 2.0] + [0.0] * 13)
-    monkeypatch.setattr(gate, 'last_correction', lambda sim: {'resume': 'true'})
-    commands = supervised_run(monkeypatch, ['/amcl_pose'] if published else [])
-    arguments = START_ARGS + ['--seed-use-sim-time', 'false', '--backend', 'amcl',
-                              '--run-directory', str(tmp_path)]
-    gate.main(arguments)
-    gate.main(arguments)
-    assert ('resume:=true' in commands[1]) == published
-    assert ('initial_pose.x:=1.0' in commands[1]) != published
 
 
 def test_each_launch_gets_its_own_run_directory(monkeypatch):
