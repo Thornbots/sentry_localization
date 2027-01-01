@@ -172,6 +172,31 @@ def test_scan_position_survives_an_rf2o_and_an_adapter_restart(robot):
     assert robot.errors(scan) and max(robot.errors(scan)) < 0.05
 
 
+@pytest.mark.parametrize('scan_after_navigation', [0.005, 0.015, 0.025])
+def test_scans_in_step_with_navigation_are_not_withheld(robot, scan_after_navigation):
+    robot.restart_rf2o()
+    robot.start('adapter', SCAN_NAVIGATION)
+    navigation = robot.node.create_publisher(Odometry, '/localization/odom', 10)
+    deadline = time.monotonic() + 10.0
+    while not (navigation.get_subscription_count() and
+               robot.scan_publisher.get_subscription_count()):
+        assert time.monotonic() < deadline
+        rclpy.spin_once(robot.node, timeout_sec=0.05)
+    # Each 10 Hz scan arrives between two 30 Hz outputs, just newer than the last one.
+    begin = time.monotonic() + 0.1
+    for tick in range(60):
+        for due, publish in ((0.0, lambda: navigation.publish(robot.message(
+                START[0], START[1], 'nav_odom'))), (scan_after_navigation, lambda: (
+                    tick % 3 == 0 and robot.scan_publisher.publish(
+                        robot.message(0.0, 0.0, 'nav_odom', age=0.001))))):
+            while (left := begin + tick / 30.0 + due - time.monotonic()) > 0:
+                rclpy.spin_once(robot.node, timeout_sec=left)
+            publish()
+    scans = robot.received.get('/localization/scan_odom', [])
+    assert len(scans) >= 15
+    assert max(robot.errors('/localization/scan_odom')) < 0.01
+
+
 def start_ekf(robot, run_directory, *extra):
     robot.start('ekf', [
         'seeded_ekf', '--seed-use-sim-time', 'false', '--require-team',
