@@ -136,6 +136,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
                                 '-p', 'nomotion_update_service:=/test/nomotion_update',
                                 '-p', 'backend_result_topic:=/test/scan_result',
                                 '-p', 'backend_delay_s:=0.05',
+                                '-p', 'start_at_s:=1.0',
                                 '-p', 'scan_topic:=/test/scan',
                                 '-p', 'scan_seen_topic:=/test/scan_seen'])
 
@@ -184,7 +185,7 @@ def test_lockstep_backend_results_wait_for_answered_scans():
         wait(lambda: odom.get_subscription_count() and results.get_subscription_count()
              and scans.get_subscription_count() and subscription.get_publisher_count())
         flush()
-        result(.9)  # the backend is live: an answer with no pose
+        scan(.9)  # startup can proceed before AMCL starts answering
         scan(1.)
         tick(1.)
         tick(1.04)  # scan 1.0 is not due until 1.05

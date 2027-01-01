@@ -53,6 +53,7 @@ public:
   : nav2_amcl::AmclNode(options)
   {
     const auto topic = declare_parameter("scan_result_topic", std::string(""));
+    if (topic.empty()) {return;}
     refresh_after_s_ = declare_parameter("refresh_after_s", 0.0);
     start_at_s_ = declare_parameter("start_at_s", 0.0);
     start_pose_ = declare_parameter("start_pose", std::vector<double>{});
@@ -63,13 +64,11 @@ public:
     if (start_at_s_ > 0.0 && (start_pose_.size() != 3 || start_cov_.size() != 3)) {
       throw std::invalid_argument("start_at_s needs start_pose and start_cov as [x, y, yaw]");
     }
-    if (topic.empty()) {return;}
-    // Plain publisher and subscription, not the message filter: every scan is answered
-    // once, in stamp order, inactive or not, when TF covers it (retried on a wall timer).
+    // Answer scans in stamp order and retry queued scans while waiting for TF.
     result_pub_ = rclcpp::create_publisher<Pose>(
       get_node_topics_interface(), topic, rclcpp::QoS(100).reliable());
     scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
-      get_parameter("scan_topic").as_string(), rclcpp::SensorDataQoS(),
+      get_parameter("scan_topic").as_string(), rclcpp::QoS(100).reliable(),
       [this](sensor_msgs::msg::LaserScan::ConstSharedPtr scan) {
         queue_.push_back(scan);
         pump();
@@ -129,7 +128,11 @@ private:
     while (!queue_.empty()) {
       const auto scan = queue_.front();
       const rclcpp::Time stamp(scan->header.stamp);
-      const bool skip = !active_ || (start_at_s_ > 0.0 && stamp.seconds() < start_at_s_);
+      const bool scheduled = start_at_s_ > 0.0;
+      const bool skip = scheduled ? stamp.seconds() < start_at_s_ : !active_;
+      if (!skip && scheduled && !started_ && (!active_ || !pf_ || !map_)) {
+        return;  // retain the startup scan while the lifecycle and map callbacks run
+      }
       if (!skip && !tf_buffer_->canTransform(odom_frame_id_, scan->header.frame_id,
           tf2_ros::fromMsg(stamp + rclcpp::Duration::from_seconds(tf_lookahead_s_))))
       {
@@ -147,12 +150,12 @@ private:
   void receive(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
   {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!result_pub_) {
+      process(scan);
+      return;
+    }
     const rclcpp::Time stamp(scan->header.stamp);
     if (start_at_s_ > 0.0 && !started_) {
-      if (stamp.seconds() < start_at_s_ || !pf_ || !map_) {
-        publish_result(scan->header.stamp, false);
-        return;
-      }
       start(stamp);
     }
     if (refresh_after_s_ > 0.0) {
@@ -193,15 +196,8 @@ private:
 
   void process(const sensor_msgs::msg::LaserScan::ConstSharedPtr & scan)
   {
-    if (result_pub_ && frame_to_laser_.count(scan->header.frame_id) == 0) {
-      // AMCL registers a laser from latest TF; register it here so its first scan's
-      // mount comes from the scan stamp too.
-      int index = 0;
-      geometry_msgs::msg::PoseStamped laser_pose;
-      if (!addNewScanner(index, scan, scan->header.frame_id, laser_pose)) {return;}
-    }
     const auto found = frame_to_laser_.find(scan->header.frame_id);
-    if (found != frame_to_laser_.end()) {
+    if (result_pub_ || found != frame_to_laser_.end()) {
       std::string frame = scan->header.frame_id;
       if (!frame.empty() && frame.front() == '/') {
         frame.erase(0, 1);
@@ -219,7 +215,15 @@ private:
       pf_vector_t pose = pf_vector_zero();
       pose.v[0] = mount.transform.translation.x;
       pose.v[1] = mount.transform.translation.y;
-      lasers_[found->second]->SetLaserPose(pose);
+      if (found == frame_to_laser_.end()) {
+        // Register from the stamped mount instead of Nav2's latest-TF lookup.
+        frame_to_laser_.emplace(scan->header.frame_id, lasers_.size());
+        lasers_.push_back(createLaserObject());
+        lasers_update_.push_back(true);
+        lasers_.back()->SetLaserPose(pose);
+      } else {
+        lasers_[found->second]->SetLaserPose(pose);
+      }
     }
     laserReceived(scan);
   }

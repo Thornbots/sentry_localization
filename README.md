@@ -33,8 +33,8 @@ for how the two fit, and `../docs/ARCC_2026_SENTRY_CONTEXT.md` for game rules.
   usable position. It lets lockstep consumers answer every EKF tick without
   waiting for a future scan. Consumers must check finiteness and covariance.
 - Lockstep simulation only: with `backend_result_topic` set, the adapter answers
-  input `t` only after AMCL has answered every scan it has seen at or before
-  `t - backend_delay_s`, and uses no newer sample. It publishes `~/scan_seen`
+  input `t` only after AMCL has answered every scan it has seen from `start_at_s`
+  through `t - backend_delay_s`, and uses no newer sample. It publishes `~/scan_seen`
   for each scan, for the sim's `scan` chain. `TrackedMountAmcl` then answers
   every scan once on `scan_result_topic` (its pose for that scan, or an empty
   `frame_id`) and runs on sim time alone; see [config/amcl.yaml](#configamclyaml).
@@ -341,8 +341,9 @@ It relies on AmclNode's protected members; recheck it after a nav2 upgrade.
 
 **Lockstep AMCL.** With `scan_result_topic` set (sim only), `TrackedMountAmcl`
 takes scans from its own subscription, in stamp order, once TF reaches
-`tf_lookahead_s` past each, and answers every scan, active or not. It ignores
-scans before `start_at_s`, then starts from `start_pose`/`start_cov` with its own
+`tf_lookahead_s` past each. It answers scans before `start_at_s` with no pose
+and holds the first eligible scan until AMCL is active and has a map. It then
+starts from `start_pose`/`start_cov` with its own
 `pf_seed`ed draws and seeds `drand48` for the filter. Stock `pf_init` reseeds
 from a count of earlier `/initialpose` messages, which the sim sends on wall
 time. It registers the laser at the scan stamp, not latest TF, and forces an

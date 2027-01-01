@@ -65,7 +65,6 @@ public:
     // (empty frame_id: no pose). A tick waits until every scan up to backend_delay_s
     // before it is answered and uses only those, so its compute time picks no tick.
     const auto result_topic = declare_parameter("backend_result_topic", std::string(""));
-    backend_delay_s_ = declare_parameter("backend_delay_s", 0.0);
     const auto keep = [this](const geometry_msgs::msg::PoseWithCovarianceStamped & msg) {
         if (msg.header.frame_id != map_frame_) {return;}
         const auto & c = msg.pose.covariance;
@@ -83,6 +82,8 @@ public:
     } else {
       // The backend refreshes itself on scan stamps (refresh_after_s), not on a service call.
       refresh_client_.reset();
+      backend_delay_s_ = declare_parameter("backend_delay_s", 0.0);
+      const auto start_at_s = declare_parameter("start_at_s", 0.0);
       backend_sub_ = create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>(
         result_topic, rclcpp::QoS(100).reliable(),
         [this, keep](geometry_msgs::msg::PoseWithCovarianceStamped::ConstSharedPtr msg) {
@@ -96,14 +97,15 @@ public:
       scan_seen_pub_ = create_publisher<std_msgs::msg::Header>(
         declare_parameter("scan_seen_topic", std::string("~/scan_seen")), 100);
       scan_sub_ = create_subscription<sensor_msgs::msg::LaserScan>(
-        declare_parameter("scan_topic", std::string("/scan")), rclcpp::SensorDataQoS(),
-        [this](sensor_msgs::msg::LaserScan::ConstSharedPtr scan) {
-          seen_.push_back(rclcpp::Time(scan->header.stamp).seconds());
-          while (seen_.size() > 1000) {seen_.pop_front();}
+        declare_parameter("scan_topic", std::string("/scan")), rclcpp::QoS(100).reliable(),
+        [this, start_at_s](sensor_msgs::msg::LaserScan::ConstSharedPtr scan) {
+          const auto t = rclcpp::Time(scan->header.stamp).seconds();
+          if (t >= start_at_s) {
+            seen_.push_back(t);
+            while (seen_.size() > 1000) {seen_.pop_front();}
+          }
           scan_seen_pub_->publish(scan->header);
         });
-      // Only notices a backend that has gone away; data events drain otherwise.
-      drain_timer_ = create_wall_timer(std::chrono::milliseconds(50), [this]() {drain();});
       stats_timer_ = rclcpp::create_timer(this, get_clock(), std::chrono::seconds(5), [this]() {
           RCLCPP_INFO(get_logger(), "backend results: %zu ticks waited for one; %zu answers",
             deferred_, answers_);
@@ -128,11 +130,8 @@ private:
   // Lockstep: every scan the backend should have answered by tick t has been answered.
   bool backend_ready(double t) const
   {
-    if (!scan_sub_ || !answered_ || backend_sub_->get_publisher_count() == 0) {
-      return true;
-    }
     for (auto i = seen_.rbegin(); i != seen_.rend(); ++i) {
-      if (*i <= due(t)) {return *i <= *answered_;}
+      if (*i <= due(t)) {return answered_ && *i <= *answered_;}
     }
     return true;
   }
@@ -251,7 +250,7 @@ private:
   std::deque<nav_msgs::msg::Odometry::ConstSharedPtr> pending_;
   rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr scan_seen_pub_;
   rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scan_sub_;
-  rclcpp::TimerBase::SharedPtr drain_timer_, stats_timer_;
+  rclcpp::TimerBase::SharedPtr stats_timer_;
   size_t deferred_{0}, answers_{0};
   std::optional<double> last_refresh_;
   std::optional<int64_t> refresh_id_;
